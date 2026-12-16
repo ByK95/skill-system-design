@@ -1,11 +1,12 @@
 # skill-system-design
 
-Two Claude Code skills that share one SQLite database and one remote sync:
+Three Claude Code skills that share one SQLite database and one remote sync:
 
 | Skill | What it does |
 |---|---|
 | [system-design](skills/system-design/SKILL.md) | Catalog of system implementations: tags, full-text search, and interactions between systems (Mermaid graph) |
 | [system-spec](skills/system-spec/SKILL.md) | Human-readable designs in [`designs/`](designs/README.md), versioned by git, with diagrams that GitHub renders. Translates designs to code in any language and code back into designs. Keeps code samples of each design in the database |
+| [chat-harvest](skills/chat-harvest/SKILL.md) | Finds past chat histories (Claude Code sessions, claude.ai/ChatGPT exports, pasted chats), redacts secrets, and distills them into technology-neutral [`workflows/`](workflows/README.md) (roles, steps, decisions, checks, pitfalls; tools only under per-environment Bindings) or system designs |
 
 ## Install
 
@@ -14,6 +15,7 @@ git clone git@github.com:ByK95/skill-system-design.git
 cd skill-system-design
 ln -s "$(pwd)/skills/system-design" ~/.claude/skills/system-design
 ln -s "$(pwd)/skills/system-spec"   ~/.claude/skills/system-spec
+ln -s "$(pwd)/skills/chat-harvest"  ~/.claude/skills/chat-harvest
 cp .env.example .env
 ```
 
@@ -22,6 +24,7 @@ Requires Python 3.8+ with SQLite FTS5 (standard in macOS/Linux Python builds). N
 ## Storage
 
 - **Designs:** `designs/<name>/spec.md` (source) and `diagrams.md` (generated) in this repo, versioned by git. Override the location with `SYSDESIGN_DESIGNS_DIR`.
+- **Workflows:** `workflows/<name>/workflow.md` (source) and `diagram.md` (generated), versioned by git. Override with `SYSDESIGN_WORKFLOWS_DIR`.
 - **Catalog and code samples:** SQLite at `~/.claude/system-design/systems.db` by default; override with `SYSDESIGN_DB=/path/to.db`. Synced by `sysdb.py sync`. Back up with `python3 skills/system-design/scripts/sysdb.py export backup.json`.
 
 ## Quick start
@@ -35,6 +38,12 @@ python3 $S search "idempotent"                                     # design text
 python3 $P profile go                                              # static profile: interfaces, single owner + mutex
 python3 $P sample add order-service ./orders -l go -m "reference impl"   # store code as a sample
 python3 $P sample list order-service                               # stale = design changed since
+
+H=skills/chat-harvest/scripts/harvest.py
+python3 $H sessions --grep "key value"                             # find a forgotten session
+python3 $H outline <session-id>                                    # its prompts, with turn numbers
+python3 $H digest <session-id> --tools none --chunk 1              # read it, redacted, in chunks
+python3 $H save my-workflow.md                                     # -> workflows/<name>/{workflow,diagram}.md + catalog
 ```
 
 ## Translation profiles

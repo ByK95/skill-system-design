@@ -117,7 +117,7 @@ def _table(lines):
     head = [_clean(h).lower() for h in _cells(block[0])]
     rows = []
     for line in block[1:]:
-        if re.match(r"^\s*\|?\s*:?-{2,}", line):
+        if re.match(r"^\s*\|?(\s*:?-+:?\s*\|)*\s*:?-+:?\s*\|?\s*$", line):
             continue
         vals = _cells(line)
         rows.append({h: (vals[i] if i < len(vals) else "") for i, h in enumerate(head)})

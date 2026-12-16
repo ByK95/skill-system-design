@@ -33,6 +33,15 @@ def slug(name):
 
 def design_file(name):
     return designs_dir() / slug(name) / "spec.md"
+
+
+def workflows_dir():
+    """Where harvested workflows live (git-versioned): $SYSDESIGN_WORKFLOWS_DIR or <repo>/workflows."""
+    return Path(os.environ.get("SYSDESIGN_WORKFLOWS_DIR") or envfile.REPO_DIR / "workflows").expanduser()
+
+
+def workflow_file(name):
+    return workflows_dir() / slug(name) / "workflow.md"
 SCHEMA_VERSION = 4
 
 
@@ -209,8 +218,10 @@ def _reindex(conn, impl_id):
     r = conn.execute("SELECT name, summary, description FROM implementations WHERE id = ?",
                      (impl_id,)).fetchone()
     if r:
-        f = design_file(r["name"])
-        body = r["description"] + ("\n\n" + f.read_text() if f.exists() else "")
+        body = r["description"]
+        for f in (design_file(r["name"]), workflow_file(r["name"])):
+            if f.exists():
+                body += "\n\n" + f.read_text()
         conn.execute(
             "INSERT INTO impl_fts(rowid, name, summary, description, tags) VALUES (?,?,?,?,?)",
             (impl_id, r["name"], r["summary"], body, " ".join(_tags_of(conn, impl_id))),

@@ -18,6 +18,11 @@ from storage import ConflictError, get_backend
 
 IMPL_FIELDS = ("name", "summary", "description", "language", "status", "source", "created_at", "updated_at")
 INTER_FIELDS = ("source", "kind", "target", "protocol", "description", "created_at", "updated_at")
+# uid-keyed tables (system-spec skill): entity name -> (table, columns)
+UID_TABLES = {
+    "sample": ("samples", ("uid", "implementation", "language", "profile", "spec_sha", "note", "files",
+                           "created_at", "updated_at")),
+}
 MAX_RETRIES = 3
 
 
@@ -35,7 +40,11 @@ def snapshot(conn):
             "JOIN implementations s ON s.id = i.source_id JOIN implementations t ON t.id = i.target_id"):
         inter[sysdb.ikey(r["source"], r["kind"], r["target"])] = {k: r[k] for k in INTER_FIELDS}
     tomb = {(r["entity"], r["key"]): r["deleted_at"] for r in conn.execute("SELECT * FROM tombstones")}
-    return {"impl": impl, "inter": inter, "tomb": tomb}
+    snap = {"impl": impl, "inter": inter, "tomb": tomb}
+    for entity, (table, cols) in UID_TABLES.items():
+        snap[entity] = {r["uid"]: {c: r[c] for c in cols}
+                        for r in conn.execute(f"SELECT {', '.join(cols)} FROM {table}")}
+    return snap
 
 
 def _pick(local, remote, tombs, entity):
@@ -55,18 +64,26 @@ def merge(local, remote):
     impl = _pick(local["impl"], remote["impl"], tomb, "impl")
     inter = {k: v for k, v in _pick(local["inter"], remote["inter"], tomb, "inter").items()
              if v["source"].lower() in impl and v["target"].lower() in impl}
-    alive = {("impl", k) for k in impl} | {("inter", k) for k in inter}
-    tomb = {k: v for k, v in tomb.items() if k not in alive}
-    return {"impl": impl, "inter": inter, "tomb": tomb}
+    sample = {k: v for k, v in _pick(local.get("sample", {}), remote.get("sample", {}), tomb, "sample").items()
+              if v["implementation"].lower() in impl}
+    out = {"impl": impl, "inter": inter, "sample": sample}
+    alive = {(e, k) for e, recs in out.items() for k in recs}
+    out["tomb"] = {k: v for k, v in tomb.items() if k not in alive}
+    return out
+
+
+LABELS = {
+    "impl": lambda v: v["name"],
+    "inter": lambda v: f'{v["source"]} -{v["kind"]}-> {v["target"]}',
+    "sample": lambda v: f'{v["implementation"]} sample {v["language"]} ({v["uid"][:8]})',
+}
 
 
 def diff(before, after):
     """What changes to turn `before` into `after` (names only, for reporting)."""
     out = {}
-    for entity in ("impl", "inter"):
-        b, a = before[entity], after[entity]
-        label = (lambda v: v["name"]) if entity == "impl" else \
-                (lambda v: f'{v["source"]} -{v["kind"]}-> {v["target"]}')
+    for entity, label in LABELS.items():
+        b, a = before.get(entity, {}), after.get(entity, {})
         out[entity] = {
             "added": sorted(label(a[k]) for k in a.keys() - b.keys()),
             "updated": sorted(label(a[k]) for k in a.keys() & b.keys() if a[k] != b[k]),
@@ -117,6 +134,15 @@ def apply(conn, local, merged):
                 "created_at = excluded.created_at, updated_at = excluded.updated_at",
                 (impl_id(v["source"]), impl_id(v["target"]), v["kind"], v["protocol"], v["description"],
                  v["created_at"], v["updated_at"]))
+
+        for entity, (table, cols) in UID_TABLES.items():
+            loc, mer = local.get(entity, {}), merged.get(entity, {})
+            for uid in loc.keys() - mer.keys():
+                conn.execute(f"DELETE FROM {table} WHERE uid = ?", (uid,))
+            for uid, v in mer.items():
+                if loc.get(uid) != v:
+                    conn.execute(f"INSERT OR REPLACE INTO {table}({', '.join(cols)}) VALUES "
+                                 f"({', '.join('?' * len(cols))})", [v[c] for c in cols])
 
         conn.execute("DELETE FROM tombstones")
         conn.executemany("INSERT INTO tombstones(entity, key, deleted_at) VALUES (?,?,?)",

@@ -17,6 +17,9 @@ python3 "<skill_dir>/scripts/sysdb.py" <command> ...
 
 ## Data model
 
+Related: the **system-spec** skill keeps each implementation's full design as `designs/<name>/spec.md` in the repo, and stores code **samples** for it in this database. `get` shows the `design` path and the `samples` list.
+
+
 - **implementation** — `name` (unique), `summary` (one line, shown in search results), `description` (full design: responsibilities, public API/contract, data model, scaling & failure behaviour, config, reuse notes), `language`, `status` (draft|active|deprecated), `source` (repo path/URL), `tags`.
 - **tag** — lowercase free-form labels. Prefer a few consistent axes, e.g. layer (`infra`, `domain`, `api`), capability (`cache`, `queue`, `auth`, `rate-limit`), pattern (`cqrs`, `outbox`, `saga`), tech (`redis`, `kafka`, `postgres`). Run `tags` first and reuse existing tags before inventing new ones.
 - **interaction** — directed edge `source --kind--> target` with `protocol` and a `description` of the contract (what flows, sync/async, ordering/delivery guarantees, failure handling). Kinds: `calls, publishes_to, subscribes_to, reads_from, writes_to, depends_on, extends, wraps, replaces, other`.
@@ -54,6 +57,6 @@ Search is forgiving: words are prefix-matched and OR'd, ranked by BM25 (name > s
 
 **Designing a composition:** search for the building blocks, `get` each, then `graph <central-system> --depth 2` to show how they connect. Propose new `link`s for the new design and record them once the user agrees.
 
-**Remote sync:** config comes from `<skill_dir>/.env` (`SYSDESIGN_STORAGE=gdrive|local`, credentials). Run `sync` at the start of a design session and after recording changes. Records merge by name, one whole record at a time, and the newer `updated_at` wins. Deletes and renames carry over to other devices through tombstones. If `sync` reports an error about a missing refresh token, tell the user to run `auth-google` themselves. It opens a browser sign-in, so never run it for them. Never use `push --force` unless the user explicitly asks to overwrite the remote.
+**Remote sync:** config comes from `<skill_dir>/.env` (`SYSDESIGN_STORAGE=gdrive|local`, credentials). Run `sync` at the start of a design session and after recording changes. Records merge by name, one whole record at a time, and the newer `updated_at` wins. Deletes and renames carry over to other devices through tombstones. Code samples sync too, merged by uid. Designs are files and travel with git, not with sync. If `sync` reports an error about a missing refresh token, tell the user to run `auth-google` themselves. It opens a browser sign-in, so never run it for them. Never use `push --force` unless the user explicitly asks to overwrite the remote.
 
 **Keeping it clean:** prefer `update` over adding near-duplicates; when one system supersedes another, set the old one `--status deprecated` and `link new replaces old`.

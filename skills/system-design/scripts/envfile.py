@@ -5,11 +5,16 @@ Real environment variables always win over values in the file.
 import os
 from pathlib import Path
 
-SKILL_DIR = Path(__file__).resolve().parent.parent
+SKILL_DIR = Path(__file__).resolve().parent.parent   # skills/system-design
+REPO_DIR = SKILL_DIR.parent.parent                    # repo root: one .env shared by all skills
 
 
 def env_path():
-    return Path(os.environ.get("SYSDESIGN_ENV") or SKILL_DIR / ".env").expanduser()
+    """$SYSDESIGN_ENV, else the skill's own .env if present, else the repo-root .env."""
+    if os.environ.get("SYSDESIGN_ENV"):
+        return Path(os.environ["SYSDESIGN_ENV"]).expanduser()
+    own = SKILL_DIR / ".env"
+    return own if own.exists() else REPO_DIR / ".env"
 
 
 def parse(path):

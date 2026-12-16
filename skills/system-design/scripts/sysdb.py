@@ -19,7 +19,21 @@ from pathlib import Path
 import envfile
 
 DEFAULT_DB = Path.home() / ".claude" / "system-design" / "systems.db"
-SCHEMA_VERSION = 2
+
+
+def designs_dir():
+    """Where human-readable designs live (git-versioned): $SYSDESIGN_DESIGNS_DIR or <repo>/designs."""
+    return Path(os.environ.get("SYSDESIGN_DESIGNS_DIR") or envfile.REPO_DIR / "designs").expanduser()
+
+
+def slug(name):
+    import re
+    return re.sub(r"[^a-z0-9._-]+", "-", name.lower()).strip("-") or "unnamed"
+
+
+def design_file(name):
+    return designs_dir() / slug(name) / "spec.md"
+SCHEMA_VERSION = 4
 
 
 def now():
@@ -82,6 +96,21 @@ CREATE TABLE IF NOT EXISTS tombstones (
     deleted_at TEXT NOT NULL,
     PRIMARY KEY (entity, key)
 );
+
+-- Code samples: implementations of a design (designs/<name>/spec.md in the repo) in some language.
+-- `files` is JSON {relative_path: text}. spec_sha = sha256 of spec.md the sample was written from.
+CREATE TABLE IF NOT EXISTS samples (
+    uid            TEXT PRIMARY KEY,
+    implementation TEXT NOT NULL COLLATE NOCASE,   -- implementations.name
+    language       TEXT NOT NULL,
+    profile        TEXT NOT NULL,                  -- static | dynamic
+    spec_sha       TEXT,
+    note           TEXT NOT NULL DEFAULT '',
+    files          TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_samples_impl ON samples(implementation);
 
 -- Full-text index: name, summary, description, tags (kept in sync by sysdb.py)
 CREATE VIRTUAL TABLE IF NOT EXISTS impl_fts USING fts5(
@@ -180,9 +209,11 @@ def _reindex(conn, impl_id):
     r = conn.execute("SELECT name, summary, description FROM implementations WHERE id = ?",
                      (impl_id,)).fetchone()
     if r:
+        f = design_file(r["name"])
+        body = r["description"] + ("\n\n" + f.read_text() if f.exists() else "")
         conn.execute(
             "INSERT INTO impl_fts(rowid, name, summary, description, tags) VALUES (?,?,?,?,?)",
-            (impl_id, r["name"], r["summary"], r["description"], " ".join(_tags_of(conn, impl_id))),
+            (impl_id, r["name"], r["summary"], body, " ".join(_tags_of(conn, impl_id))),
         )
 
 
@@ -258,6 +289,8 @@ def cmd_update(conn, a):
     conn.execute(f"UPDATE implementations SET {sets}updated_at = ? WHERE id = ?", (*fields.values(), ts, iid))
     if renamed:
         _untomb(conn, "impl", a.name.lower())
+        conn.execute("UPDATE samples SET implementation = ?, updated_at = ? WHERE implementation = ?",
+                     (a.name, ts, old_name))
         conn.execute("UPDATE interactions SET updated_at = ? WHERE source_id = ? OR target_id = ?", (ts, iid, iid))
         for _, k in _inter_keys(conn, iid):
             _untomb(conn, "inter", k)
@@ -277,6 +310,11 @@ def cmd_get(conn, a):
     iid = _impl_id(conn, a.ref)
     d = _row(conn, iid)
     d["interactions"] = _interactions(conn, iid)
+    f = design_file(d["name"])
+    d["design"] = str(f) if f.exists() else None
+    d["samples"] = [dict(r) for r in conn.execute(
+        "SELECT uid, language, profile, note, created_at FROM samples WHERE implementation = ? "
+        "ORDER BY created_at", (d["name"],))]
     return d
 
 
@@ -363,6 +401,9 @@ def cmd_delete(conn, a):
     _tomb(conn, "impl", name.lower(), ts)
     for _, k in _inter_keys(conn, iid):
         _tomb(conn, "inter", k, ts)
+    for r in conn.execute("SELECT uid FROM samples WHERE implementation = ?", (name,)).fetchall():
+        _tomb(conn, "sample", r["uid"], ts)
+    conn.execute("DELETE FROM samples WHERE implementation = ?", (name,))
     conn.execute("DELETE FROM impl_fts WHERE rowid = ?", (iid,))
     conn.execute("DELETE FROM implementations WHERE id = ?", (iid,))
     conn.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM implementation_tags)")
@@ -445,7 +486,8 @@ def cmd_info(conn, a):
     return {"db": path, "env_file": str(envfile.env_path()),
             "storage": a.storage or os.environ.get("SYSDESIGN_STORAGE"),
             "implementations": count("implementations"), "tags": count("tags"),
-            "interactions": count("interactions"), "tombstones": count("tombstones")}
+            "interactions": count("interactions"), "samples": count("samples"),
+            "tombstones": count("tombstones"), "designs_dir": str(designs_dir())}
 
 
 # ---------------------------------------------------------------- remote sync

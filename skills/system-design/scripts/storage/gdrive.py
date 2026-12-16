@@ -49,7 +49,7 @@ class GoogleDriveBackend(StorageBackend):
         self.client_id, self.client_secret = _client(env)
         self.refresh_token = env.get("GDRIVE_REFRESH_TOKEN")
         if not self.refresh_token:
-            raise StorageError("gdrive has no GDRIVE_REFRESH_TOKEN; run: python3 scripts/sysdb.py auth-google")
+            raise StorageError("gdrive has no GDRIVE_REFRESH_TOKEN; run: python3 skills/system-design/scripts/sysdb.py auth-google")
         self.folder_id = env.get("GDRIVE_FOLDER_ID") or None
         self._token = None
 

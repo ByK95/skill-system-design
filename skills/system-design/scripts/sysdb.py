@@ -42,7 +42,7 @@ def workflows_dir():
 
 def workflow_file(name):
     return workflows_dir() / slug(name) / "workflow.md"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def now():
@@ -120,6 +120,18 @@ CREATE TABLE IF NOT EXISTS samples (
     updated_at     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_samples_impl ON samples(implementation);
+
+-- Claude skills (a folder with a SKILL.md), kept so they can be reinstalled anywhere.
+-- uid = slug(name), the sync identity. `files` is JSON {relative_path: text}.
+CREATE TABLE IF NOT EXISTS skills (
+    uid         TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL,              -- short: one or two lines on what it does and when
+    project     TEXT,                       -- project it was made for, if any
+    files       TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
 
 -- Full-text index: name, summary, description, tags (kept in sync by sysdb.py)
 CREATE VIRTUAL TABLE IF NOT EXISTS impl_fts USING fts5(
@@ -451,15 +463,20 @@ def cmd_export(conn, a):
         "SELECT s.name AS source, t.name AS target, i.kind, i.protocol, i.description "
         "FROM interactions i JOIN implementations s ON s.id = i.source_id "
         "JOIN implementations t ON t.id = i.target_id ORDER BY s.name, t.name")]
-    data = {"schema_version": SCHEMA_VERSION, "implementations": impls, "interactions": inter}
+    skills = [dict(r) for r in conn.execute("SELECT * FROM skills ORDER BY uid")]
+    for d in skills:
+        d["files"] = json.loads(d["files"])
+    data = {"schema_version": SCHEMA_VERSION, "implementations": impls, "interactions": inter,
+            "skills": skills}
     if a.file:
-        Path(a.file).write_text(json.dumps(data, indent=2))
-        return {"exported": a.file, "implementations": len(impls), "interactions": len(inter)}
+        Path(a.file).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {"exported": a.file, "implementations": len(impls), "interactions": len(inter),
+                "skills": len(skills)}
     return data
 
 
 def cmd_import(conn, a):
-    data = json.loads(Path(a.file).read_text())
+    data = json.loads(Path(a.file).read_text(encoding="utf-8"))
     n = 0
     for d in data.get("implementations", []):
         row = conn.execute("SELECT id FROM implementations WHERE name = ?", (d["name"],)).fetchone()
@@ -487,8 +504,11 @@ def cmd_import(conn, a):
             "protocol=excluded.protocol, description=excluded.description, updated_at=excluded.updated_at",
             (s, t, e["kind"], e.get("protocol"), e.get("description", ""), ts, ts))
         _untomb(conn, "inter", ikey(e["source"], e["kind"], e["target"]))
+    for d in data.get("skills", []):
+        _skill_upsert(conn, d["name"], d["description"], d.get("project"), d["files"])
     conn.commit()
-    return {"imported_implementations": n, "imported_interactions": len(data.get("interactions", []))}
+    return {"imported_implementations": n, "imported_interactions": len(data.get("interactions", [])),
+            "imported_skills": len(data.get("skills", []))}
 
 
 def cmd_info(conn, a):
@@ -497,8 +517,124 @@ def cmd_info(conn, a):
     return {"db": path, "env_file": str(envfile.env_path()),
             "storage": a.storage or os.environ.get("SYSDESIGN_STORAGE"),
             "implementations": count("implementations"), "tags": count("tags"),
-            "interactions": count("interactions"), "samples": count("samples"),
+            "interactions": count("interactions"), "samples": count("samples"), "skills": count("skills"),
             "tombstones": count("tombstones"), "designs_dir": str(designs_dir())}
+
+
+# ---------------------------------------------------------------- skills
+SKILL_SKIP = {".git", "__pycache__", "node_modules", ".venv", "venv"}
+SKILL_MAX_FILE, SKILL_MAX_TOTAL = 512 * 1024, 5 * 1024 * 1024
+
+
+def _skill_files(folder):
+    """Text files of a skill folder as {relative posix path: text}; binary and large files are skipped."""
+    folder = Path(folder).expanduser()
+    if not (folder / "SKILL.md").is_file():
+        raise SystemExit(json.dumps({"error": f"no SKILL.md in {folder}"}))
+    files, skipped, total = {}, [], 0
+    for f in sorted(folder.rglob("*")):
+        rel = f.relative_to(folder)
+        if not f.is_file() or any(p in SKILL_SKIP for p in rel.parts):
+            continue
+        try:
+            text = f.read_text(encoding="utf-8") if f.stat().st_size <= SKILL_MAX_FILE else None
+        except UnicodeDecodeError:
+            text = None
+        if text is None or "\x00" in text:
+            skipped.append(rel.as_posix())
+            continue
+        total += len(text.encode("utf-8"))
+        if total > SKILL_MAX_TOTAL:
+            raise SystemExit(json.dumps({"error": "skill folder has more than 5 MiB of text"}))
+        files[rel.as_posix()] = text
+    return files, skipped
+
+
+def _frontmatter_name(text):
+    if text.startswith("---"):
+        for line in text.splitlines()[1:]:
+            if line.strip() == "---":
+                break
+            if line.startswith("name:"):
+                return line[5:].strip().strip("'\"") or None
+    return None
+
+
+def _skill_upsert(conn, name, description, project, files):
+    uid, ts = slug(name), now()
+    old = conn.execute("SELECT created_at FROM skills WHERE uid = ?", (uid,)).fetchone()
+    conn.execute("INSERT OR REPLACE INTO skills(uid, name, description, project, files, created_at, updated_at) "
+                 "VALUES (?,?,?,?,?,?,?)",
+                 (uid, name, description, project, json.dumps(files, ensure_ascii=False),
+                  old["created_at"] if old else ts, ts))
+    _untomb(conn, "skill", uid)
+    return uid, old is not None
+
+
+def _skill(conn, ref):
+    r = conn.execute("SELECT * FROM skills WHERE uid = ?", (slug(ref),)).fetchone()
+    if not r:
+        raise SystemExit(json.dumps({"error": f"skill not found: {ref}"}))
+    return r
+
+
+def cmd_skill_add(conn, a):
+    files, skipped = _skill_files(a.folder)
+    name = a.name or _frontmatter_name(files["SKILL.md"]) or Path(a.folder).expanduser().resolve().name
+    old = conn.execute("SELECT description, project FROM skills WHERE uid = ?", (slug(name),)).fetchone()
+    desc = _read_text(a.description) or (old["description"] if old else None)
+    if not desc:
+        return {"error": "pass --description: a short line on what the skill does"}
+    project = a.project if a.project is not None else (old["project"] if old else None)
+    uid, updated = _skill_upsert(conn, name, desc.strip(), project, files)
+    conn.commit()
+    return {"skill": name, "uid": uid, "updated": updated, "files": sorted(files),
+            "skipped_binary_or_large": skipped}
+
+
+def cmd_skill_list(conn, a):
+    sql, params = "SELECT name, description, project, files, updated_at FROM skills", []
+    if a.project:
+        sql += " WHERE project = ? COLLATE NOCASE"
+        params.append(a.project)
+    return [{"name": r["name"], "description": r["description"], "project": r["project"],
+             "files": len(json.loads(r["files"])), "updated_at": r["updated_at"]}
+            for r in conn.execute(sql + " ORDER BY name", params)]
+
+
+def cmd_skill_get(conn, a):
+    r = _skill(conn, a.name)
+    files = json.loads(r["files"])
+    if a.files:
+        return "\n".join(f"===== {p} =====\n{t}" for p, t in sorted(files.items()))
+    d = {k: r[k] for k in ("name", "description", "project", "created_at", "updated_at")}
+    d["files"] = sorted(files)
+    return d
+
+
+def cmd_skill_install(conn, a):
+    """Write the skill's files to DEST/<name>/ (DEST = ~/.claude/skills or <repo>/.claude/skills)."""
+    r = _skill(conn, a.name)
+    files = json.loads(r["files"])
+    bad = [p for p in files if Path(p).is_absolute() or ".." in Path(p).parts]
+    if bad:
+        return {"error": "unsafe paths in the stored skill", "paths": bad}
+    out = Path(a.dest).expanduser() / r["uid"]
+    clash = [p for p in files if (out / p).exists()]
+    if clash and not a.force:
+        return {"error": "files already exist (pass --force to overwrite)", "existing": clash}
+    for p, t in files.items():
+        (out / p).parent.mkdir(parents=True, exist_ok=True)
+        (out / p).write_text(t, encoding="utf-8")
+    return {"installed": str(out), "files": sorted(files)}
+
+
+def cmd_skill_delete(conn, a):
+    r = _skill(conn, a.name)
+    conn.execute("DELETE FROM skills WHERE uid = ?", (r["uid"],))
+    _tomb(conn, "skill", r["uid"])
+    conn.commit()
+    return {"deleted": r["name"]}
 
 
 # ---------------------------------------------------------------- remote sync
@@ -597,6 +733,26 @@ def build_parser():
 
     sub.add_parser("info", help="database path and counts")
 
+    sk = sub.add_parser("skill", help="Claude skills stored in the catalog").add_subparsers(
+        dest="skill_cmd", required=True)
+    sp = sk.add_parser("add", help="store or update a skill folder (one with a SKILL.md)")
+    sp.add_argument("folder")
+    sp.add_argument("--description", "-d", help="short description; '@file' or '-' for stdin "
+                                                 "(kept from the stored copy when updating)")
+    sp.add_argument("--name", help="default: the SKILL.md frontmatter name, else the folder name")
+    sp.add_argument("--project", help="project the skill was made for")
+    sp = sk.add_parser("list", help="stored skills with their short descriptions")
+    sp.add_argument("--project")
+    sp = sk.add_parser("get", help="metadata, or every file's text with --files")
+    sp.add_argument("name")
+    sp.add_argument("--files", action="store_true")
+    sp = sk.add_parser("install", help="write the skill to DEST/<name>/")
+    sp.add_argument("name")
+    sp.add_argument("dest", help="e.g. ~/.claude/skills or <repo>/.claude/skills")
+    sp.add_argument("--force", action="store_true", help="overwrite existing files")
+    sp = sk.add_parser("delete", help="delete a stored skill")
+    sp.add_argument("name")
+
     sub.add_parser("status", help="dry run: what sync would pull and push")
     sub.add_parser("pull", help="download remote, merge into local (latest wins), no upload")
     sp = sub.add_parser("push", help="upload local DB (refuses if remote changed since last sync)")
@@ -607,13 +763,16 @@ def build_parser():
 
 
 def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):  # Windows consoles default to a legacy code page
+        sys.stdout.reconfigure(encoding="utf-8")
     envfile.load()
     p = build_parser()
     p.add_argument("--storage", help="override SYSDESIGN_STORAGE (gdrive, local, ...)")
     a = p.parse_args(argv)
     conn = connect(a.db)
     try:
-        result = globals()[f"cmd_{a.cmd.replace('-', '_')}"](conn, a)
+        cmd = a.cmd.replace("-", "_") + (f"_{a.skill_cmd}" if a.cmd == "skill" else "")
+        result = globals()[f"cmd_{cmd}"](conn, a)
     except Exception as e:  # noqa: BLE001 - report as JSON for the agent
         from storage import StorageError
         if not isinstance(e, (sqlite3.IntegrityError, StorageError)):

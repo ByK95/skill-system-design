@@ -22,6 +22,7 @@ Related: the **system-spec** skill keeps each implementation's full design as `d
 
 - **implementation** — `name` (unique), `summary` (one line, shown in search results), `description` (full design: responsibilities, public API/contract, data model, scaling & failure behaviour, config, reuse notes), `language`, `status` (draft|active|deprecated), `source` (repo path/URL), `tags`.
 - **tag** — lowercase free-form labels. Prefer a few consistent axes, e.g. layer (`infra`, `domain`, `api`), capability (`cache`, `queue`, `auth`, `rate-limit`), pattern (`cqrs`, `outbox`, `saga`), tech (`redis`, `kafka`, `postgres`). Run `tags` first and reuse existing tags before inventing new ones.
+- **skill** — a Claude skill folder (its `SKILL.md` plus references and scripts, text files only) with a short `description` and an optional `project`. Keyed by the slug of its name, synced like samples. Use it to keep skills made in one project so they can be installed in another.
 - **interaction** — directed edge `source --kind--> target` with `protocol` and a `description` of the contract (what flows, sync/async, ordering/delivery guarantees, failure handling). Kinds: `calls, publishes_to, subscribes_to, reads_from, writes_to, depends_on, extends, wraps, replaces, other`.
 
 ## Commands
@@ -39,6 +40,10 @@ Related: the **system-spec** skill keeps each implementation's full design as `d
 | Tags in use | `tags` |
 | Backup / restore | `export [file.json]` / `import file.json` (upsert by name) |
 | Delete | `delete <ref>` (confirm with the user first) |
+| Store a Claude skill | `skill add <folder-with-SKILL.md> -d "short description" [--project X]` (re-run to update; description and project are kept) |
+| Stored skills | `skill list [--project X]` / `skill get <name> [--files]` |
+| Reinstall a skill | `skill install <name> ~/.claude/skills` or `<repo>/.claude/skills` (`--force` to overwrite) |
+| Delete a stored skill | `skill delete <name>` (confirm with the user first) |
 
 | Sync with remote (pull → merge → push) | `sync` |
 | Dry run of a sync | `status` |
@@ -57,6 +62,6 @@ Search is forgiving: words are prefix-matched and OR'd, ranked by BM25 (name > s
 
 **Designing a composition:** search for the building blocks, `get` each, then `graph <central-system> --depth 2` to show how they connect. Propose new `link`s for the new design and record them once the user agrees.
 
-**Remote sync:** config comes from `<skill_dir>/.env` (`SYSDESIGN_STORAGE=gdrive|local`, credentials). Run `sync` at the start of a design session and after recording changes. Records merge by name, one whole record at a time, and the newer `updated_at` wins. Deletes and renames carry over to other devices through tombstones. Code samples sync too, merged by uid. Designs are files and travel with git, not with sync. If `sync` reports an error about a missing refresh token, tell the user to run `auth-google` themselves. It opens a browser sign-in, so never run it for them. Never use `push --force` unless the user explicitly asks to overwrite the remote.
+**Remote sync:** config comes from `<skill_dir>/.env` (`SYSDESIGN_STORAGE=gdrive|local`, credentials). Run `sync` at the start of a design session and after recording changes. Records merge by name, one whole record at a time, and the newer `updated_at` wins. Deletes and renames carry over to other devices through tombstones. Code samples and stored skills sync too, merged by uid. Designs are files and travel with git, not with sync. If `sync` reports an error about a missing refresh token, tell the user to run `auth-google` themselves. It opens a browser sign-in, so never run it for them. Never use `push --force` unless the user explicitly asks to overwrite the remote.
 
 **Keeping it clean:** prefer `update` over adding near-duplicates; when one system supersedes another, set the old one `--status deprecated` and `link new replaces old`.

@@ -16,6 +16,10 @@ erDiagram
         float compactDeadRatio "Compact a sealed segment when this shar…"
         int maxKeyBytes "Upper limit for key length"
         int maxValueBytes "Upper limit for value length (16 MiB)"
+        duration snapshotInterval "Take a snapshot this often (0 = only on…"
+        int snapshotEveryCommits "Also snapshot after this many commits s…"
+        int keepSnapshots "How many verified snapshots to retain, …"
+        bool autoRestore "On Corruption at open, restore automati…"
     }
     Record {
         int crc "CRC-32C of every following byte of the …"
@@ -28,6 +32,8 @@ erDiagram
     Segment {
         int id PK "Monotonic the file is named `<id>.seg`"
         string path "File location"
+        enum_log_compacted kind "`log` holds commit batches. `compacted`…"
+        int maxSeq "Highest seq in the segment drives the s…"
         int sizeBytes "Bytes written"
         int deadBytes "Bytes superseded by newer writes or del…"
         bool sealed "Read-only once rotated"
@@ -56,6 +62,23 @@ erDiagram
         bytes start "Inclusive"
         bytes end "Exclusive absent means to the end of th…"
     }
+    Snapshot {
+        int seq "Commit seq the snapshot reflects exactl…"
+        string path "`snapshots/<seq>.bak`"
+        time createdAt "When it was written"
+        int entryCount "Live keys in the snapshot"
+        bytes sha256 "Footer checksum of the whole body"
+        bool verified "Read back and checked after writing (R1…"
+    }
+    RestoreReport {
+        int snapshotSeq "Seq of the snapshot used"
+        int restoredToSeq "Last commit replayed after the snapshot"
+        int lastKnownSeq "Highest commit seq seen anywhere, inclu…"
+        int lostCommits "lastKnownSeq − restoredToSeq: commits t…"
+        list_int skippedSnapshots "Newer snapshots rejected because they f…"
+        string quarantinePath "Where the damaged files were moved"
+        string reason "What triggered the restore (file, offse…"
+    }
     Entry }o--|| Segment : segment
     Txn ||--o{ WriteOp : writes
     Txn ||--o{ KeyRange : readRanges
@@ -73,6 +96,9 @@ classDiagram
         +put(key: bytes, value: bytes)
         +delete(key: bytes)
         +compact()
+        +backup() Snapshot
+        +verify() list~string~
+        +restore(options: Options, snapshotSeq: int?) RestoreReport
         +close()
     }
     class Transaction {
@@ -94,6 +120,13 @@ classDiagram
     class Recovery {
         <<interface>>
         +recover(dir: string)
+        +restore(dir: string, snapshotSeq: int?) RestoreReport
+    }
+    class Snapshotter {
+        <<interface>>
+        +create() Snapshot
+        +verifySnapshot(seq: int) bool
+        +list() list~Snapshot~
     }
     class Compactor {
         <<interface>>
@@ -105,17 +138,25 @@ classDiagram
         -lastSeq : int
         -segments : list~Segment~
         -activeTxns : map~int_Txn~
+        -snapshots : list~Snapshot~
+        -archivedSegments : list~Segment~
+        -commitsSinceSnapshot : int
+        -mode : enum(open|degraded|closed)
         +registerTxn()
         +unregisterTxn(txnId: int)
         +commitTxn(txn: Txn)
         +rotateSegment()
         +installCompaction(oldSegments: list~int~, newSegment: Seg…)
+        +registerSnapshot(snapshot: Snapshot)
+        +markDegraded(reason: string)
         +loadRecovered(keyDir: map~bytes_Entry~, lastSeq: int,…)
         +lookup(key: bytes) Entry?
         +rangeEntries(range: KeyRange, limit: int) list~Entry~
         +changedSince(keys: set~bytes~, ranges: list~KeyRange…) bool
         +watermark() int
         +compactionCandidates() list~Segment~
+        +snapshotView() int, list~Entry~
+        +snapshotDue() bool
     }
     KVStore ..> Recovery : uses
     Recovery ..> Log : uses
@@ -124,6 +165,9 @@ classDiagram
     Transaction ..> Engine : uses
     Transaction ..> Log : uses
     Engine ..> Log : uses
+    Snapshotter ..> Engine : uses
+    Snapshotter ..> Log : uses
+    Recovery ..> Snapshotter : uses
     Compactor ..> Engine : uses
     Compactor ..> Log : uses
 ```
@@ -185,6 +229,61 @@ sequenceDiagram
     Transaction->>Client: Conflict error retry the whole transaction
 ```
 
+## Flow: Create snapshot
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Scheduler as Scheduler
+    participant Engine as Engine
+    participant Snapshotter as Snapshotter
+    participant Log as Log
+    Scheduler->>Engine: snapshotDue() — interval, commit count, or compaction waiting
+    Scheduler->>Snapshotter: create() — take a backup
+    Snapshotter->>Engine: snapshotView() — seq S plus live entries, under the read lock (R14)
+    Snapshotter->>Log: read(segment, offset, size) — copy each value into `<S>.bak.tmp`, outside the lock
+    Snapshotter->>Snapshotter: verifySnapshot(S) — read back, then fsync and rename to `<S>.bak` (R15)
+    Snapshotter->>Engine: registerSnapshot(snapshot) — retention returns old snapshots and archived segments now s…
+```
+
+## Flow: Restore after corruption at open
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Client as Client
+    participant KVStore as KVStore
+    participant Recovery as Recovery
+    participant Snapshotter as Snapshotter
+    participant Log as Log
+    participant Engine as Engine
+    Client->>KVStore: open(options) — open the store
+    KVStore->>Recovery: recover(dir) — replay finds a bad frame in a sealed segment, or a seq gap
+    Recovery->>Recovery: restore(dir) — autoRestore is on (otherwise open fails with Corruption)
+    Recovery->>Snapshotter: verifySnapshot(seq) — newest first skip any that fail
+    Recovery->>Log: iterate(segment) — roll forward complete, valid batches with seq > S, stopping…
+    Recovery->>Engine: loadRecovered(keyDir, lastSeq, segments, ar…) — install restored state
+    KVStore->>Client: ready, plus a RestoreReport listing the lost commits
+```
+
+## Flow: Corruption at runtime
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Client as Client
+    participant Transaction as Transaction
+    participant Log as Log
+    participant Engine as Engine
+    participant KVStore as KVStore
+    Client->>Transaction: get(key) — read a key
+    Transaction->>Log: read(segment, offset, size) — CRC mismatch
+    Transaction->>Engine: markDegraded(reason) — stop accepting commits (R20)
+    Transaction->>Client: Corruption error
+    Client->>KVStore: close() — operator closes the store
+    Client->>KVStore: restore(options) — offline restore from the closest snapshot, then reopen
+```
+
 ## Flow: Compaction
 
 ```mermaid
@@ -195,7 +294,7 @@ sequenceDiagram
     participant Engine as Engine
     participant Log as Log
     Scheduler->>Compactor: run() — periodic, or after rotateSegment
-    Compactor->>Engine: compactionCandidates() — pick segments
+    Compactor->>Engine: compactionCandidates() — pick segments already covered by the newest snapshot (R16)
     Compactor->>Engine: watermark() — oldest active startSeq
     Compactor->>Log: iterate(segment) — copy frames that are still the current entry drop tombstone…
     Compactor->>Log: sync() — new segment is durable before the swap

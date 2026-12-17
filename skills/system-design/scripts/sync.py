@@ -22,6 +22,7 @@ INTER_FIELDS = ("source", "kind", "target", "protocol", "description", "created_
 UID_TABLES = {
     "sample": ("samples", ("uid", "implementation", "language", "profile", "spec_sha", "note", "files",
                            "created_at", "updated_at")),
+    "skill": ("skills", ("uid", "name", "description", "project", "files", "created_at", "updated_at")),
 }
 MAX_RETRIES = 3
 
@@ -66,7 +67,8 @@ def merge(local, remote):
              if v["source"].lower() in impl and v["target"].lower() in impl}
     sample = {k: v for k, v in _pick(local.get("sample", {}), remote.get("sample", {}), tomb, "sample").items()
               if v["implementation"].lower() in impl}
-    out = {"impl": impl, "inter": inter, "sample": sample}
+    skill = _pick(local.get("skill", {}), remote.get("skill", {}), tomb, "skill")
+    out = {"impl": impl, "inter": inter, "sample": sample, "skill": skill}
     alive = {(e, k) for e, recs in out.items() for k in recs}
     out["tomb"] = {k: v for k, v in tomb.items() if k not in alive}
     return out
@@ -76,6 +78,7 @@ LABELS = {
     "impl": lambda v: v["name"],
     "inter": lambda v: f'{v["source"]} -{v["kind"]}-> {v["target"]}',
     "sample": lambda v: f'{v["implementation"]} sample {v["language"]} ({v["uid"][:8]})',
+    "skill": lambda v: f'skill {v["name"]}',
 }
 
 

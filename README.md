@@ -25,6 +25,7 @@ Requires Python 3.8+ with SQLite FTS5 (standard in macOS/Linux Python builds). N
 
 - **Designs:** `designs/<name>/spec.md` (source) and `diagrams.md` (generated) in this repo, versioned by git. Override the location with `SYSDESIGN_DESIGNS_DIR`.
 - **Workflows:** `workflows/<name>/workflow.md` (source) and `diagram.md` (generated), versioned by git. Override with `SYSDESIGN_WORKFLOWS_DIR`.
+- **Stored skills:** Claude skills made in other projects (each with a short description), in the `skills` table of the same database. `sysdb.py skill list` shows them and `skill install <name> <dest>` writes one back out.
 - **Catalog and code samples:** SQLite at `~/.claude/system-design/systems.db` by default; override with `SYSDESIGN_DB=/path/to.db`. Synced by `sysdb.py sync`. Back up with `python3 skills/system-design/scripts/sysdb.py export backup.json`.
 
 ## Quick start
@@ -38,6 +39,8 @@ python3 $S search "idempotent"                                     # design text
 python3 $P profile go                                              # static profile: interfaces, single owner + mutex
 python3 $P sample add order-service ./orders -l go -m "reference impl"   # store code as a sample
 python3 $P sample list order-service                               # stale = design changed since
+python3 $S skill add ~/.claude/skills/my-skill -d "What it does, in one line" --project my-game
+python3 $S skill install my-skill ./.claude/skills                 # reinstall it elsewhere
 
 H=skills/chat-harvest/scripts/harvest.py
 python3 $H sessions --grep "key value"                             # find a forgotten session
@@ -69,7 +72,7 @@ python3 skills/system-design/scripts/sysdb.py sync     # pull -> merge (latest w
 ```
 
 **Merge rules:**
-- Implementations merge by name, interactions by (source, kind, target), and code samples by uid. Designs are files, so they sync through git.
+- Implementations merge by name, interactions by (source, kind, target), code samples by uid, and stored skills by the slug of their name. Designs are files, so they sync through git.
 - For each record, the newer `updated_at` wins; ties keep the local copy.
 - Deletes and renames leave tombstones, so a deleted record does not come back on the next sync.
 - Records whose parent was deleted are dropped too.

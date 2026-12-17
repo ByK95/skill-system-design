@@ -1,12 +1,21 @@
 # skill-system-design
 
-Three Claude Code skills that share one SQLite database and one remote sync:
+Three Claude Code skills around one rule: **every thing has exactly one home.**
+
+| Thing | Home | Moves between machines by |
+|---|---|---|
+| Design: what a system is | [`designs/<name>/spec.md`](designs/README.md) in this repo | git |
+| Workflow: how a process is done | [`workflows/<name>/workflow.md`](workflows/README.md) in this repo | git |
+| Implementation (code) | `samples` table in the database: name, summary, tags, language, note, files, design it follows | `sysdb.py sync` |
+| Claude skill (a folder with SKILL.md) | `skills` table in the database: name, summary, tags, project, files | `sysdb.py sync` |
+
+The **catalog** is not a fifth place: `sysdb.py search` is one search over samples and skills, through an index rebuilt from them, and over the designs and workflows in the repo, read in place.
 
 | Skill | What it does |
 |---|---|
-| [system-design](skills/system-design/SKILL.md) | Catalog of system implementations: tags, full-text search, and interactions between systems (Mermaid graph) |
-| [system-spec](skills/system-spec/SKILL.md) | Human-readable designs in [`designs/`](designs/README.md), versioned by git, with diagrams that GitHub renders. Translates designs to code in any language and code back into designs. Keeps code samples of each design in the database |
-| [chat-harvest](skills/chat-harvest/SKILL.md) | Finds past chat histories (Claude Code sessions, claude.ai/ChatGPT exports, pasted chats), redacts secrets, and distills them into technology-neutral [`workflows/`](workflows/README.md) (roles, steps, decisions, checks, pitfalls; tools only under per-environment Bindings) or system designs |
+| [system-design](skills/system-design/SKILL.md) | The database: store, find, reuse and sync samples and skills; one search over everything |
+| [system-spec](skills/system-spec/SKILL.md) | Writes and validates designs, renders their diagrams, and translates designs to code and code to designs |
+| [chat-harvest](skills/chat-harvest/SKILL.md) | Finds past chat histories, redacts secrets, and distills them into technology-neutral workflows or designs |
 
 ## Install
 
@@ -23,30 +32,25 @@ Requires Python 3.8+ with SQLite FTS5 (standard in macOS/Linux Python builds). N
 
 ## Storage
 
-- **Designs:** `designs/<name>/spec.md` (source) and `diagrams.md` (generated) in this repo, versioned by git. Override the location with `SYSDESIGN_DESIGNS_DIR`.
-- **Workflows:** `workflows/<name>/workflow.md` (source) and `diagram.md` (generated), versioned by git. Override with `SYSDESIGN_WORKFLOWS_DIR`.
-- **Stored skills:** Claude skills made in other projects (each with a short description), in the `skills` table of the same database. `sysdb.py skill list` shows them and `skill install <name> <dest>` writes one back out.
-- **Catalog and code samples:** SQLite at `~/.claude/system-design/systems.db` by default; override with `SYSDESIGN_DB=/path/to.db`. Synced by `sysdb.py sync`. Back up with `python3 skills/system-design/scripts/sysdb.py export backup.json`.
+- **Database:** SQLite at `~/.claude/system-design/systems.db` by default; override with `SYSDESIGN_DB=/path/to.db`. Back it up with `sysdb.py export backup.json`. A database from schema 5 or earlier upgrades on first open and keeps a `.v5.bak` copy.
+- **Repo folders:** override with `SYSDESIGN_DESIGNS_DIR` and `SYSDESIGN_WORKFLOWS_DIR`.
 
 ## Quick start
 
 ```bash
 S=skills/system-design/scripts/sysdb.py
 P=skills/system-spec/scripts/spec.py
-python3 $S add payments --summary "Payment gateway" -t payments
-python3 $P save skills/system-spec/examples/order-service.spec.md   # -> designs/order-service/{spec,diagrams}.md + catalog
-python3 $S search "idempotent"                                     # design text is searchable
-python3 $P profile go                                              # static profile: interfaces, single owner + mutex
-python3 $P sample add order-service ./orders -l go -m "reference impl"   # store code as a sample
-python3 $P sample list order-service                               # stale = design changed since
-python3 $S skill add ~/.claude/skills/my-skill -d "What it does, in one line" --project my-game
-python3 $S skill install my-skill ./.claude/skills                 # reinstall it elsewhere
-
 H=skills/chat-harvest/scripts/harvest.py
+python3 $S search "idempotent orders"                              # samples, skills, designs, workflows
+python3 $P save skills/system-spec/examples/order-service.spec.md   # -> designs/order-service/{spec,diagrams}.md
+python3 $P profile go                                              # static profile: interfaces, single owner + mutex
+python3 $S sample add ./orders -n "Order service" -l go --design order-service -s "Reference impl" -m "go test ./..."
+python3 $S sample list --design order-service                      # stale = design changed since
+python3 $S skill add ~/.claude/skills/my-skill --project my-game   # summary defaults to SKILL.md description
+python3 $S skill install my-skill ./.claude/skills                 # reinstall it elsewhere
 python3 $H sessions --grep "key value"                             # find a forgotten session
 python3 $H outline <session-id>                                    # its prompts, with turn numbers
-python3 $H digest <session-id> --tools none --chunk 1              # read it, redacted, in chunks
-python3 $H save my-workflow.md                                     # -> workflows/<name>/{workflow,diagram}.md + catalog
+python3 $H save my-workflow.md                                     # -> workflows/<name>/{workflow,diagram}.md
 ```
 
 ## Translation profiles
@@ -72,10 +76,10 @@ python3 skills/system-design/scripts/sysdb.py sync     # pull -> merge (latest w
 ```
 
 **Merge rules:**
-- Implementations merge by name, interactions by (source, kind, target), code samples by uid, and stored skills by the slug of their name. Designs are files, so they sync through git.
+- Samples merge by uid and skills by the slug of their name, each record whole. Designs and workflows are files, so they sync through git.
 - For each record, the newer `updated_at` wins; ties keep the local copy.
-- Deletes and renames leave tombstones, so a deleted record does not come back on the next sync.
-- Records whose parent was deleted are dropped too.
+- Deletes leave tombstones, so a deleted record does not come back on the next sync.
+- The search index is rebuilt locally after each merge.
 - Uploads check the remote revision before writing and retry if it changed in the meantime.
 - Keep device clocks synced, because the merge compares timestamps.
 

@@ -54,8 +54,8 @@ flowchart TD
 | Capability | Steps | agent-with-git-repo | team-wiki |
 |---|---|---|---|
 | ask-requester | S3 | chat question to the user | comment thread on the page |
-| searchable-catalog | S1, S5 | system-design skill: `sysdb.py search` (SQLite full-text) | wiki search with page labels |
+| searchable-catalog | S1, S5 | system-design skill: `sysdb.py search` (samples, skills, and designs in the repo) | wiki search with page labels |
 | design-validator | S4 | system-spec skill: `spec.py validate` | reviewer checklist on the page template |
 | diagram-renderer | S5 | `spec.py save` writes Mermaid `diagrams.md`, rendered by GitHub | whiteboard embedded in the page |
 | versioned-store | S5, S6 | `designs/<name>/` in a git repo; version = commit + push | wiki page history; version = published page |
-| sample-store | S7 | `spec.py sample add` into the shared database | code archive folder linked from the page |
+| sample-store | S7 | `sysdb.py sample add --design <name>` into the shared database | code archive folder linked from the page |

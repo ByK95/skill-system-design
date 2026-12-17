@@ -1,7 +1,7 @@
 # Designs
 
 Human-readable system designs (system-spec format). Each folder has `spec.md` (source, versioned by git) and `diagrams.md` (generated; GitHub renders the Mermaid).
-Code samples implementing these designs live in the system-design database (`spec.py sample list`).
+Code samples implementing these designs live in the system-design database (`sysdb.py sample list --design <name>`).
 
 | Design | Summary | Tags | Views |
 |---|---|---|---|

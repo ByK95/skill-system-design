@@ -1,4 +1,4 @@
-# make-impostor-cards — diagram
+# make-impostor-cards â€” diagram
 
 > Replace distant scenery meshes with baked billboard impostor cards, checked against the real mesh and adopted only where the cost model says it pays off.
 
@@ -12,18 +12,18 @@ Lanes are roles; dashed arrows are failure paths.
 flowchart TD
   start((start))
   subgraph lane_Agent["Agent"]
-    S1["S1 · Analyse the reference"]
-    S3["S3 · Build the baker"]
-    S4["S4 · Build the card material"]
-    S5["S5 · Compare with the real mesh"]
-    S6["S6 · Fix shading and shadow"]
-    S7["S7 · Smooth view transitions"]
-    S8["S8 · Estimate the cost"]
-    S10["S10 · Document"]
+    S1["S1 Â· Analyse the reference"]
+    S3["S3 Â· Build the baker"]
+    S4["S4 Â· Build the card material"]
+    S5["S5 Â· Compare with the real mesh"]
+    S6["S6 Â· Fix shading and shadow"]
+    S7["S7 Â· Smooth view transitions"]
+    S8["S8 Â· Estimate the cost"]
+    S10["S10 Â· Document"]
   end
   subgraph lane_Requester["Requester"]
-    S2["S2 · Agree the tool and answer assumptions"]
-    S9["S9 · Apply to the scene"]
+    S2["S2 Â· Agree the tool and answer assumptions"]
+    S9["S9 Â· Apply to the scene"]
   end
   done((end))
   start --> S1

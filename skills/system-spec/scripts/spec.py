@@ -2,19 +2,18 @@
 """spec — human-readable system designs for the system-spec skill.
 
 Designs are Markdown files in the repo (designs/<name>/spec.md, versioned by
-git, with a generated diagrams.md that GitHub renders). Code samples that
-implement a design live in the shared system-design SQLite DB and sync with it.
+git, with a generated diagrams.md that GitHub renders). They live only in git.
+Code that implements a design is a sample in the system-design DB:
+`sysdb.py sample add <paths> --name .. --design <name> -l <language>`.
 
-Text commands (get, diff, render, template, sample get) print text; the rest print JSON.
+Text commands (get, diff, render, template) print text; the rest print JSON.
 """
 import argparse
-import hashlib
 import html
 import json
 import re
 import subprocess
 import sys
-import uuid
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
@@ -37,12 +36,9 @@ SECTION_ALIASES = {
     "errors": "errors", "edge cases": "errors", "errors and edge cases": "errors",
     "notes": "notes", "design notes": "notes",
 }
-PROFILES = {
-    "static": {"go", "golang", "rust", "java", "kotlin", "csharp", "c#", "cpp", "c++", "c", "swift", "scala",
-               "typescript", "ts", "dart", "zig", "haskell", "ocaml", "fsharp", "f#"},
-    "dynamic": {"python", "py", "javascript", "js", "node", "ruby", "rb", "php", "lua", "perl", "elixir",
-                "clojure", "r", "julia", "bash"},
-}
+PROFILES = sysdb.PROFILES
+INTERACTION_KINDS = ("calls", "publishes_to", "subscribes_to", "reads_from", "writes_to",
+                     "depends_on", "extends", "wraps", "replaces", "other")
 
 
 # =================================================================== parsing
@@ -313,8 +309,8 @@ def validate(s):
     if any(r["auto_id"] for r in s["rules"]):
         warnings.append("some rules have no id — prefix them like `- **R1**: ...` so code/tests can reference them")
     for i in s["interactions"]:
-        if i["kind"] not in sysdb.INTERACTION_KINDS:
-            errors.append(f"interaction kind {i['kind']!r} not in {list(sysdb.INTERACTION_KINDS)}")
+        if i["kind"] not in INTERACTION_KINDS:
+            errors.append(f"interaction kind {i['kind']!r} not in {list(INTERACTION_KINDS)}")
     for u in s["unknown_sections"]:
         warnings.append(f"unknown section {u!r} (kept as text)")
     return {"ok": not errors, "errors": errors, "warnings": warnings}
@@ -498,28 +494,15 @@ mermaid.initialize({{startOnLoad:true,securityLevel:"strict"}});</script></body>
 
 
 # =================================================================== designs (files in the repo)
-def _impl_name(conn, ref):
-    return sysdb._row(conn, sysdb._impl_id(conn, ref))["name"]
-
-
-def _sha(text):
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def _design_text(name):
-    f = sysdb.design_file(name)
-    return f.read_text() if f.exists() else None
-
-
 def _load(conn, target):
     """target is a spec .md file or a design/implementation name -> (text, path)."""
     p = Path(target).expanduser()
     if p.suffix in (".md", ".markdown") and p.exists():
-        return p.read_text(), p
+        return p.read_text(encoding="utf-8"), p
     f = sysdb.design_file(target)
     if not f.exists():
         raise SystemExit(json.dumps({"error": f"no design file {f} (and {target!r} is not a spec file)"}))
-    return f.read_text(), f
+    return f.read_text(encoding="utf-8"), f
 
 
 def _git(*args):
@@ -536,7 +519,7 @@ def write_diagrams(s, spec_path):
         f"# {s['name']} — diagrams\n",
         f"# {s['name']} — diagrams\n\n> {s['summary']}\n\nGenerated from [spec.md](spec.md) by "
         f"`spec.py save` — do not edit by hand.\n", 1)
-    out.write_text(body)
+    out.write_text(body, encoding="utf-8")
     return out
 
 
@@ -544,30 +527,26 @@ def write_index():
     d = sysdb.designs_dir()
     rows = []
     for f in sorted(d.glob("*/spec.md")):
-        s = parse(f.read_text())
+        s = parse(f.read_text(encoding="utf-8"))
         rel = f.parent.name
         rows.append(f"| [{s['name']}]({rel}/spec.md) | {s['summary'].replace('|', '/')} | "
                     f"{', '.join(s['tags'])} | [diagrams]({rel}/diagrams.md) |")
     text = ("# Designs\n\nHuman-readable system designs (system-spec format). Each folder has `spec.md` "
             "(source, versioned by git) and `diagrams.md` (generated; GitHub renders the Mermaid).\n"
             "Code samples implementing these designs live in the system-design database "
-            "(`spec.py sample list`).\n\n| Design | Summary | Tags | Views |\n|---|---|---|---|\n"
+            "(`sysdb.py sample list --design <name>`).\n\n| Design | Summary | Tags | Views |\n|---|---|---|---|\n"
             + "\n".join(rows) + "\n")
-    (d / "README.md").write_text(text)
+    (d / "README.md").write_text(text, encoding="utf-8")
     return len(rows)
 
 
 def profile_for(language):
-    lang = (language or "").lower()
-    for prof, langs in PROFILES.items():
-        if lang in langs:
-            return prof
-    return None
+    return sysdb.profile_for(language)
 
 
 # =================================================================== commands
 def cmd_template(conn, a):
-    t = (SKILL_DIR / "templates" / "spec-template.md").read_text()
+    t = (SKILL_DIR / "templates" / "spec-template.md").read_text(encoding="utf-8")
     return t.replace("<Name>", a.name) if a.name else t
 
 
@@ -582,43 +561,20 @@ def cmd_parse(conn, a):
 
 def cmd_save(conn, a):
     src = Path(a.file).expanduser()
-    text = src.read_text()
+    text = src.read_text(encoding="utf-8")
     s = parse(text)
     v = validate(s)
     if not v["ok"] and not a.force:
         return {"error": "spec has errors (fix them or pass --force)", **v}
-    ns = argparse.Namespace
-    exists = conn.execute("SELECT name FROM implementations WHERE name = ?", (s["name"],)).fetchone()
-    if exists:
-        sysdb.cmd_update(conn, ns(ref=s["name"], name=None, summary=s["summary"] or None, description=None,
-                                  language=s["language"], status=None, source=None,
-                                  tags=s["tags"] or None, add_tags=None, remove_tags=None))
-    else:
-        sysdb.cmd_add(conn, ns(name=s["name"], summary=s["summary"] or "(no summary)", description="",
-                               language=s["language"], status="active", source=None, tags=s["tags"]))
-    name = _impl_name(conn, s["name"])
-    dest = sysdb.design_file(name)
+    dest = sysdb.design_file(s["name"])
     dest.parent.mkdir(parents=True, exist_ok=True)
-    changed = not dest.exists() or dest.read_text() != text
+    changed = not dest.exists() or dest.read_text(encoding="utf-8") != text
     if changed and src.resolve() != dest.resolve():
-        dest.write_text(text)
+        dest.write_text(text, encoding="utf-8")
     diagrams_md = write_diagrams(s, dest)
-    linked, missing = [], []
-    for i in s["interactions"]:
-        if i["kind"] not in sysdb.INTERACTION_KINDS:
-            continue
-        if conn.execute("SELECT 1 FROM implementations WHERE name = ?", (i["target"],)).fetchone():
-            sysdb.cmd_link(conn, ns(source=name, kind=i["kind"], target=i["target"],
-                                    protocol=i["protocol"] or None, description=i["description"]))
-            linked.append(f"{name} -{i['kind']}-> {i['target']}")
-        else:
-            missing.append(i["target"])
-    sysdb._reindex(conn, sysdb._impl_id(conn, name))
-    conn.commit()
     write_index()
-    return {"implementation": name, "design": str(dest), "diagrams": str(diagrams_md), "changed": changed,
-            "warnings": v["warnings"], "errors": v["errors"], "linked": linked,
-            "targets_not_in_catalog": missing,
+    return {"design": str(dest), "diagrams": str(diagrams_md), "changed": changed,
+            "warnings": v["warnings"], "errors": v["errors"],
             "next": f"commit {dest.parent} to version it" if changed else "no content change"}
 
 
@@ -647,11 +603,11 @@ def cmd_render(conn, a):
     if a.format == "html":
         out = render_html(s, str(path))
         dest = Path(a.output).expanduser() if a.output else path.parent / "view.html"
-        dest.write_text(out)
+        dest.write_text(out, encoding="utf-8")
         return json.dumps({"written": str(dest), "note": "diagrams load Mermaid from a CDN (needs network)"})
     out = render_markdown(s)
     if a.output:
-        Path(a.output).expanduser().write_text(out)
+        Path(a.output).expanduser().write_text(out, encoding="utf-8")
         return json.dumps({"written": a.output})
     return out
 
@@ -660,16 +616,11 @@ def cmd_index(conn, a):
     d = sysdb.designs_dir()
     done = []
     for f in sorted(d.glob("*/spec.md")):
-        s = parse(f.read_text())
+        s = parse(f.read_text(encoding="utf-8"))
         write_diagrams(s, f)
-        row = conn.execute("SELECT id FROM implementations WHERE name = ?", (s["name"],)).fetchone()
-        if row:
-            sysdb._reindex(conn, row["id"])
-        done.append({"design": s["name"], "in_catalog": bool(row)})
-    conn.commit()
+        done.append(s["name"])
     write_index()
-    return {"designs_dir": str(d), "designs": done,
-            "hint": "designs not in catalog: run `spec.py save <dir>/spec.md` to add them"}
+    return {"designs_dir": str(d), "designs": done}
 
 
 def cmd_profile(conn, a):
@@ -678,113 +629,10 @@ def cmd_profile(conn, a):
             "rules": str(SKILL_DIR / "references" / "targets.md") + (f"#{prof}-profile" if prof else "")}
 
 
-# ------------------------------------------------------------------- samples (DB)
-SKIP_DIRS = {".git", "node_modules", "vendor", "target", "dist", "build", "__pycache__", ".venv", "venv", ".idea"}
-MAX_FILE, MAX_TOTAL, MAX_FILES = 512 * 1024, 5 * 1024 * 1024, 300
-
-
-def _collect(paths):
-    files, total = {}, 0
-    for p in map(lambda x: Path(x).expanduser(), paths):
-        if p.is_file():
-            items = [(p, p.name)]
-        elif p.is_dir():
-            items = []
-            for f in sorted(p.rglob("*")):
-                rel = f.relative_to(p)
-                if f.is_file() and not any(part in SKIP_DIRS or part.startswith(".") for part in rel.parts):
-                    items.append((f, str(rel)))
-        else:
-            raise SystemExit(json.dumps({"error": f"not found: {p}"}))
-        for f, rel in items:
-            if f.stat().st_size > MAX_FILE:
-                continue
-            try:
-                text = f.read_text()
-            except UnicodeDecodeError:
-                continue
-            if "\x00" in text:  # binary that happens to decode
-                continue
-            total += len(text.encode())
-            files[rel] = text
-            if len(files) > MAX_FILES or total > MAX_TOTAL:
-                raise SystemExit(json.dumps({"error": f"sample too large (>{MAX_FILES} files or >5 MiB); "
-                                                      "pass only the relevant files"}))
-    if not files:
-        raise SystemExit(json.dumps({"error": "no text files found"}))
-    return files
-
-
-def _sample(conn, ref):
-    rows = conn.execute("SELECT * FROM samples WHERE uid LIKE ?", (ref + "%",)).fetchall()
-    if len(rows) != 1:
-        raise SystemExit(json.dumps({"error": f"sample {ref!r} matched {len(rows)} samples"}))
-    return rows[0]
-
-
-def cmd_sample_add(conn, a):
-    name = _impl_name(conn, a.ref)
-    prof = a.profile or profile_for(a.language)
-    if not prof:
-        return {"error": f"unknown profile for {a.language!r}; pass --profile static|dynamic"}
-    files = _collect(a.paths)
-    spec = _design_text(name)
-    ts, uid = sysdb.now(), str(uuid.uuid4())
-    conn.execute("INSERT INTO samples(uid, implementation, language, profile, spec_sha, note, files, "
-                 "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                 (uid, name, a.language.lower(), prof, _sha(spec) if spec else None, a.note or "",
-                  json.dumps(files), ts, ts))
-    conn.commit()
-    return {"sample": uid, "implementation": name, "language": a.language.lower(), "profile": prof,
-            "files": sorted(files), "linked_to_design": spec is not None}
-
-
-def cmd_sample_list(conn, a):
-    sql, params = "SELECT * FROM samples WHERE 1=1", []
-    if a.ref:
-        sql += " AND implementation = ?"
-        params.append(_impl_name(conn, a.ref))
-    if a.language:
-        sql += " AND language = ?"
-        params.append(a.language.lower())
-    out = []
-    for r in conn.execute(sql + " ORDER BY implementation, created_at", params):
-        spec = _design_text(r["implementation"])
-        out.append({"uid": r["uid"], "implementation": r["implementation"], "language": r["language"],
-                    "profile": r["profile"], "note": r["note"], "files": sorted(json.loads(r["files"])),
-                    "stale": (spec is not None and r["spec_sha"] != _sha(spec)),
-                    "created_at": r["created_at"]})
-    return out
-
-
-def cmd_sample_get(conn, a):
-    r = _sample(conn, a.uid)
-    files = json.loads(r["files"])
-    if not a.out:
-        return "\n".join(f"===== {p} =====\n{t}" for p, t in sorted(files.items()))
-    out = Path(a.out).expanduser()
-    clash = [p for p in files if (out / p).exists()]
-    if clash and not a.force:
-        return {"error": "files already exist (pass --force to overwrite)", "existing": clash}
-    for p, t in files.items():
-        (out / p).parent.mkdir(parents=True, exist_ok=True)
-        (out / p).write_text(t)
-    return {"written": str(out), "files": sorted(files)}
-
-
-def cmd_sample_delete(conn, a):
-    r = _sample(conn, a.uid)
-    conn.execute("DELETE FROM samples WHERE uid = ?", (r["uid"],))
-    sysdb._tomb(conn, "sample", r["uid"])
-    conn.commit()
-    return {"deleted": r["uid"], "implementation": r["implementation"], "language": r["language"]}
-
-
 # =================================================================== CLI
 def build_parser():
     p = argparse.ArgumentParser(prog="spec", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--db", help="override database path")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("template", help="print an empty spec")
@@ -792,7 +640,7 @@ def build_parser():
     for name, hlp in (("validate", "check a spec file or design"), ("parse", "spec -> JSON structure")):
         sp = sub.add_parser(name, help=hlp)
         sp.add_argument("target", help="spec .md file or design name")
-    sp = sub.add_parser("save", help="validate, write designs/<name>/spec.md + diagrams.md, update catalog")
+    sp = sub.add_parser("save", help="validate, write designs/<name>/spec.md + diagrams.md + index")
     sp.add_argument("file")
     sp.add_argument("--force", action="store_true", help="save even with validation errors")
     sp = sub.add_parser("get", help="print a design's spec")
@@ -806,35 +654,18 @@ def build_parser():
     sp.add_argument("target")
     sp.add_argument("--format", "-f", choices=["md", "html"], default="md")
     sp.add_argument("--output", "-o")
-    sub.add_parser("index", help="regenerate every diagrams.md + designs/README.md, reindex search")
+    sub.add_parser("index", help="regenerate every diagrams.md + designs/README.md")
     sp = sub.add_parser("profile", help="which translation profile a language uses")
     sp.add_argument("language")
 
-    smp = sub.add_parser("sample", help="code samples stored in the DB").add_subparsers(dest="sample_cmd", required=True)
-    sp = smp.add_parser("add", help="store code implementing a design")
-    sp.add_argument("ref", help="design / implementation name")
-    sp.add_argument("paths", nargs="+", help="files or directories")
-    sp.add_argument("--language", "-l", required=True)
-    sp.add_argument("--profile", choices=["static", "dynamic"])
-    sp.add_argument("--note", "-m")
-    sp = smp.add_parser("list", help="list samples; `stale` = design changed since")
-    sp.add_argument("ref", nargs="?")
-    sp.add_argument("--language", "-l")
-    sp = smp.add_parser("get", help="print a sample, or write it to --out")
-    sp.add_argument("uid", help="uid or prefix")
-    sp.add_argument("--out", "-o")
-    sp.add_argument("--force", action="store_true")
-    sp = smp.add_parser("delete", help="delete a sample")
-    sp.add_argument("uid")
     return p
 
 
 def main(argv=None):
     envfile.load()
     a = build_parser().parse_args(argv)
-    conn = sysdb.connect(a.db)
-    cmd = a.cmd + (f"_{a.sample_cmd}" if a.cmd == "sample" else "")
-    result = globals()[f"cmd_{cmd.replace('-', '_')}"](conn, a)
+    conn = None  # designs live in git only; the DB is not touched
+    result = globals()[f"cmd_{a.cmd.replace('-', '_')}"](conn, a)
     if isinstance(result, str):
         print(result)
         return

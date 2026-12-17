@@ -7,7 +7,7 @@ History (read-only; output is redacted unless --no-redact):
   outline    the user's prompts of one history, with turn numbers (cheap first pass)
   digest     the normalized conversation, chunked to fit a context window
 
-Workflows (workflows/<name>/workflow.md in the repo, versioned by git):
+Workflows (workflows/<name>/workflow.md in the repo, versioned by git; never in the DB):
   template, validate, parse, render, save, get, list, index
 
 Text commands (outline, digest, template, render, get) print text; the rest print JSON.
@@ -378,18 +378,18 @@ def render_markdown(w):
 def _load(target):
     p = Path(target).expanduser()
     if p.suffix in (".md", ".markdown") and p.exists():
-        return p.read_text(), p
+        return p.read_text(encoding="utf-8"), p
     f = sysdb.workflow_file(target)
     if not f.exists():
         raise SystemExit(json.dumps({"error": f"no workflow file {f} (and {target!r} is not a .md file)"}))
-    return f.read_text(), f
+    return f.read_text(encoding="utf-8"), f
 
 
 def write_index():
     d = sysdb.workflows_dir()
     rows = []
     for f in sorted(d.glob("*/workflow.md")):
-        w = parse(f.read_text())
+        w = parse(f.read_text(encoding="utf-8"))
         rel = f.parent.name
         rows.append(f"| [{w['name']}]({rel}/workflow.md) | {w['summary'].replace('|', '/')} | "
                     f"{', '.join(w['tags'])} | {len(w['steps'])} | [diagram]({rel}/diagram.md) |")
@@ -397,13 +397,14 @@ def write_index():
         "# Workflows\n\nTechnology-neutral workflows harvested from chat histories (chat-harvest skill). Each folder "
         "has `workflow.md` (source, versioned by git) and `diagram.md` (generated; GitHub renders the Mermaid). "
         "Concrete tools appear only under a workflow's `## Bindings`, so the rest can be reused anywhere.\n\n"
-        "| Workflow | Summary | Tags | Steps | View |\n|---|---|---|---|---|\n" + "\n".join(rows) + "\n")
+        "| Workflow | Summary | Tags | Steps | View |\n|---|---|---|---|---|\n" + "\n".join(rows) + "\n",
+        encoding="utf-8")
     return len(rows)
 
 
 def write_diagram(w, path):
     out = path.parent / "diagram.md"
-    out.write_text(render_markdown(w))
+    out.write_text(render_markdown(w), encoding="utf-8")
     return out
 
 
@@ -529,7 +530,7 @@ def cmd_digest(a):
 
 
 def cmd_template(a):
-    t = (SKILL_DIR / "templates" / "workflow-template.md").read_text()
+    t = (SKILL_DIR / "templates" / "workflow-template.md").read_text(encoding="utf-8")
     return t.replace("name: my-workflow", f"name: {a.name}") if a.name else t
 
 
@@ -556,70 +557,45 @@ def cmd_get(a):
 def cmd_list(a):
     out = []
     for f in sorted(sysdb.workflows_dir().glob("*/workflow.md")):
-        w = parse(f.read_text())
+        w = parse(f.read_text(encoding="utf-8"))
         out.append({"name": w["name"], "summary": w["summary"], "tags": w["tags"], "steps": len(w["steps"]),
                     "file": str(f)})
     return {"workflows": out}
 
 
 def cmd_index(a):
-    conn = sysdb.connect(a.db)
-    n = 0
+    names = []
     for f in sorted(sysdb.workflows_dir().glob("*/workflow.md")):
-        w = parse(f.read_text())
+        w = parse(f.read_text(encoding="utf-8"))
         write_diagram(w, f)
-        r = conn.execute("SELECT id FROM implementations WHERE name = ?", (w["name"],)).fetchone()
-        if r:
-            sysdb._reindex(conn, r["id"])
-        n += 1
-    conn.commit()
-    return {"workflows": n, "index": write_index() and str(sysdb.workflows_dir() / "README.md")}
+        names.append(w["name"])
+    write_index()
+    return {"workflows": names, "index": str(sysdb.workflows_dir() / "README.md")}
 
 
 def cmd_save(a):
     src = Path(a.file).expanduser()
-    text = src.read_text()
+    text = src.read_text(encoding="utf-8")
     w = parse(text)
     v = validate(w, text)
     if not v["ok"] and not a.force:
         return {"error": "workflow has errors (fix them or pass --force)", **v}
-    conn = sysdb.connect(a.db)
-    ns = argparse.Namespace
-    tags = sorted(set(w["tags"]) | {"workflow"})
-    if conn.execute("SELECT 1 FROM implementations WHERE name = ?", (w["name"],)).fetchone():
-        sysdb.cmd_update(conn, ns(ref=w["name"], name=None, summary=w["summary"], description=None,
-                                  language="workflow", status=None, source=None, tags=tags, add_tags=None,
-                                  remove_tags=None))
-    else:
-        sysdb.cmd_add(conn, ns(name=w["name"], summary=w["summary"], description="", language="workflow",
-                               status="active", source=None, tags=tags))
-    name = sysdb._row(conn, sysdb._impl_id(conn, w["name"]))["name"]
-    dest = sysdb.workflow_file(name)
+    dest = sysdb.workflow_file(w["name"])
     dest.parent.mkdir(parents=True, exist_ok=True)
-    changed = not dest.exists() or dest.read_text() != text
+    changed = not dest.exists() or dest.read_text(encoding="utf-8") != text
     if changed and src.resolve() != dest.resolve():
-        dest.write_text(text)
+        dest.write_text(text, encoding="utf-8")
     diagram = write_diagram(w, dest)
-    linked, missing = [], []
-    for r in w["related"]:
-        if conn.execute("SELECT 1 FROM implementations WHERE name = ?", (r,)).fetchone():
-            sysdb.cmd_link(conn, ns(source=name, kind="depends_on", target=r, protocol=None,
-                                    description="workflow uses this design"))
-            linked.append(r)
-        else:
-            missing.append(r)
-    sysdb._reindex(conn, sysdb._impl_id(conn, name))
-    conn.commit()
     write_index()
-    return {"workflow": name, "file": str(dest), "diagram": str(diagram), "changed": changed,
-            "warnings": v["warnings"], "leaks": v["leaks"], "linked": linked, "related_not_in_catalog": missing,
+    missing = [r for r in w["related"] if not sysdb.design_file(r).exists() and not sysdb.workflow_file(r).exists()]
+    return {"workflow": w["name"], "file": str(dest), "diagram": str(diagram), "changed": changed,
+            "warnings": v["warnings"], "leaks": v["leaks"], "related_not_found": missing,
             "next": f"commit {dest.parent} to version it" if changed else "no content change"}
 
 
 def build_parser():
     p = argparse.ArgumentParser(prog="harvest", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--db", help="override catalog database path")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("sessions", help="list chat histories, newest first")
@@ -659,13 +635,13 @@ def build_parser():
                       ("render", "Mermaid diagram markdown")):
         sp = sub.add_parser(name, help=hlp)
         sp.add_argument("target", help="workflow .md file or saved workflow name")
-    sp = sub.add_parser("save", help="validate, write workflows/<name>/{workflow,diagram}.md, update catalog")
+    sp = sub.add_parser("save", help="validate, write workflows/<name>/{workflow,diagram}.md + index")
     sp.add_argument("file")
     sp.add_argument("--force", action="store_true")
     sp = sub.add_parser("get", help="print a saved workflow")
     sp.add_argument("ref")
     sub.add_parser("list", help="saved workflows")
-    sub.add_parser("index", help="regenerate every diagram.md + workflows/README.md, reindex search")
+    sub.add_parser("index", help="regenerate every diagram.md + workflows/README.md")
     return p
 
 

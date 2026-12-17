@@ -1,48 +1,62 @@
 #!/usr/bin/env python3
-"""sysdb — SQLite connector for the system-design skill.
+"""sysdb — the code store: implementations (samples) and Claude skills, with one search over both.
 
-Permanent store of system implementations, their tags, and how systems
-interact with each other. Stdlib only (sqlite3 + FTS5).
+Two homes, nothing else:
+  samples  code that implements something; each record carries its own name, summary, tags,
+           language, note, files and (optionally) the git design it follows
+  skills   Claude skill folders (SKILL.md + files), with name, summary, tags, project
+The catalog is not a table you write to: it is a full-text index rebuilt from those two.
+`search` also reads designs/ and workflows/ in the repo on the fly (they live in git only).
 
 DB location: $SYSDESIGN_DB, else ~/.claude/system-design/systems.db
 Config is read from the skill's .env (or $SYSDESIGN_ENV); real env vars win.
-Every command prints JSON (except `graph`, which prints Mermaid).
+Every command prints JSON unless noted.
 """
 import argparse
+import hashlib
 import json
 import os
+import re
+import shutil
 import sqlite3
 import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 import envfile
 
 DEFAULT_DB = Path.home() / ".claude" / "system-design" / "systems.db"
+SCHEMA_VERSION = 6
+PROFILES = {
+    "static": {"go", "golang", "rust", "java", "kotlin", "csharp", "c#", "cpp", "c++", "c", "swift", "scala",
+               "typescript", "ts", "dart", "zig", "haskell", "ocaml", "fsharp", "f#"},
+    "dynamic": {"python", "py", "javascript", "js", "node", "ruby", "rb", "php", "lua", "perl", "elixir",
+                "clojure", "r", "julia", "bash"},
+}
 
 
+# ---------------------------------------------------------------- paths in the repo (git)
 def designs_dir():
-    """Where human-readable designs live (git-versioned): $SYSDESIGN_DESIGNS_DIR or <repo>/designs."""
+    """Human-readable designs (git): $SYSDESIGN_DESIGNS_DIR or <repo>/designs."""
     return Path(os.environ.get("SYSDESIGN_DESIGNS_DIR") or envfile.REPO_DIR / "designs").expanduser()
 
 
+def workflows_dir():
+    """Harvested workflows (git): $SYSDESIGN_WORKFLOWS_DIR or <repo>/workflows."""
+    return Path(os.environ.get("SYSDESIGN_WORKFLOWS_DIR") or envfile.REPO_DIR / "workflows").expanduser()
+
+
 def slug(name):
-    import re
-    return re.sub(r"[^a-z0-9._-]+", "-", name.lower()).strip("-") or "unnamed"
+    return re.sub(r"[^a-z0-9._-]+", "-", (name or "").lower()).strip("-") or "unnamed"
 
 
 def design_file(name):
     return designs_dir() / slug(name) / "spec.md"
 
 
-def workflows_dir():
-    """Where harvested workflows live (git-versioned): $SYSDESIGN_WORKFLOWS_DIR or <repo>/workflows."""
-    return Path(os.environ.get("SYSDESIGN_WORKFLOWS_DIR") or envfile.REPO_DIR / "workflows").expanduser()
-
-
 def workflow_file(name):
     return workflows_dir() / slug(name) / "workflow.md"
-SCHEMA_VERSION = 5
 
 
 def now():
@@ -50,55 +64,46 @@ def now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
-def ikey(source, kind, target):
-    """Device-independent key of an interaction (names, not row ids)."""
-    return json.dumps([source.lower(), kind, target.lower()])
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
 
-INTERACTION_KINDS = (
-    "calls", "publishes_to", "subscribes_to", "reads_from", "writes_to",
-    "depends_on", "extends", "wraps", "replaces", "other",
-)
+
+def profile_for(language):
+    lang = (language or "").lower()
+    return next((p for p, langs in PROFILES.items() if lang in langs), None)
+
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS implementations (
-    id          INTEGER PRIMARY KEY,
-    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    summary     TEXT NOT NULL,              -- one line, shown in search results
-    description TEXT NOT NULL DEFAULT '',   -- full design: responsibilities, API, data model, scaling notes
-    language    TEXT,                       -- e.g. python, go, any
-    status      TEXT NOT NULL DEFAULT 'active',  -- draft | active | deprecated
-    source      TEXT,                       -- repo path / URL / file reference
-    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+-- Implementations: code, self-describing. files = JSON {relative_path: text}.
+-- design = slug of designs/<design>/spec.md it follows (optional); spec_sha = sha256 of that spec when stored.
+CREATE TABLE IF NOT EXISTS samples (
+    uid        TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    summary    TEXT NOT NULL DEFAULT '',
+    tags       TEXT NOT NULL DEFAULT '[]',
+    design     TEXT,
+    language   TEXT NOT NULL,
+    profile    TEXT,
+    spec_sha   TEXT,
+    note       TEXT NOT NULL DEFAULT '',
+    files      TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS tags (
-    id   INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE COLLATE NOCASE
+-- Claude skills: a folder with SKILL.md. uid = slug(name). files = JSON {relative_path: text}.
+CREATE TABLE IF NOT EXISTS skills (
+    uid        TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    summary    TEXT NOT NULL DEFAULT '',
+    tags       TEXT NOT NULL DEFAULT '[]',
+    project    TEXT,
+    files      TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS implementation_tags (
-    implementation_id INTEGER NOT NULL REFERENCES implementations(id) ON DELETE CASCADE,
-    tag_id            INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
-    PRIMARY KEY (implementation_id, tag_id)
-);
-CREATE INDEX IF NOT EXISTS idx_impl_tags_tag ON implementation_tags(tag_id);
-
-CREATE TABLE IF NOT EXISTS interactions (
-    id          INTEGER PRIMARY KEY,
-    source_id   INTEGER NOT NULL REFERENCES implementations(id) ON DELETE CASCADE,
-    target_id   INTEGER NOT NULL REFERENCES implementations(id) ON DELETE CASCADE,
-    kind        TEXT NOT NULL,              -- see INTERACTION_KINDS
-    protocol    TEXT,                       -- http, grpc, kafka, in-process, sql ...
-    description TEXT NOT NULL DEFAULT '',   -- contract: what flows, sync/async, guarantees
-    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE (source_id, target_id, kind)
-);
-CREATE INDEX IF NOT EXISTS idx_inter_target ON interactions(target_id);
-
--- Deletion markers so sync does not resurrect records deleted on another device.
--- entity: 'impl' (key = lower(name)) | 'inter' (key = ikey(source, kind, target))
+-- Deletion markers so sync does not resurrect records deleted on another device. entity: sample | skill
 CREATE TABLE IF NOT EXISTS tombstones (
     entity     TEXT NOT NULL,
     key        TEXT NOT NULL,
@@ -106,58 +111,92 @@ CREATE TABLE IF NOT EXISTS tombstones (
     PRIMARY KEY (entity, key)
 );
 
--- Code samples: implementations of a design (designs/<name>/spec.md in the repo) in some language.
--- `files` is JSON {relative_path: text}. spec_sha = sha256 of spec.md the sample was written from.
-CREATE TABLE IF NOT EXISTS samples (
-    uid            TEXT PRIMARY KEY,
-    implementation TEXT NOT NULL COLLATE NOCASE,   -- implementations.name
-    language       TEXT NOT NULL,
-    profile        TEXT NOT NULL,                  -- static | dynamic
-    spec_sha       TEXT,
-    note           TEXT NOT NULL DEFAULT '',
-    files          TEXT NOT NULL,
-    created_at     TEXT NOT NULL,
-    updated_at     TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_samples_impl ON samples(implementation);
-
--- Claude skills (a folder with a SKILL.md), kept so they can be reinstalled anywhere.
--- uid = slug(name), the sync identity. `files` is JSON {relative_path: text}.
-CREATE TABLE IF NOT EXISTS skills (
-    uid         TEXT PRIMARY KEY,
-    name        TEXT NOT NULL,
-    description TEXT NOT NULL,              -- short: one or two lines on what it does and when
-    project     TEXT,                       -- project it was made for, if any
-    files       TEXT NOT NULL,
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
-);
-
--- Full-text index: name, summary, description, tags (kept in sync by sysdb.py)
-CREATE VIRTUAL TABLE IF NOT EXISTS impl_fts USING fts5(
-    name, summary, description, tags,
-    tokenize = 'porter unicode61'
-);
-
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
+# Derived, never synced: rebuilt from samples + skills.
+FTS = """CREATE VIRTUAL TABLE IF NOT EXISTS catalog_fts USING fts5(
+    kind UNINDEXED, uid UNINDEXED, name, summary, tags, body, tokenize = 'porter unicode61')"""
+
+COLS = {
+    "sample": ("samples", ("uid", "name", "summary", "tags", "design", "language", "profile", "spec_sha", "note",
+                           "files", "created_at", "updated_at")),
+    "skill": ("skills", ("uid", "name", "summary", "tags", "project", "files", "created_at", "updated_at")),
+}
 
 
-# ---------------------------------------------------------------- connection
-def connect(path=None):
+# ---------------------------------------------------------------- connection + migration
+def _tables(conn):
+    return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")}
+
+
+def _columns(conn, table):
+    return [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+
+
+def _migrate_v5(conn):
+    """v1–v5 had an `implementations` catalog that samples hung off. Fold each implementation's
+    summary + tags into its samples, keep skills, drop the rest (designs live in git)."""
+    tables = _tables(conn)
+    impls = {}
+    if "implementations" in tables:
+        has_tags = {"tags", "implementation_tags"} <= tables
+        for r in conn.execute("SELECT * FROM implementations"):
+            tags = [t[0] for t in conn.execute(
+                "SELECT t.name FROM tags t JOIN implementation_tags it ON it.tag_id = t.id "
+                "WHERE it.implementation_id = ? ORDER BY t.name", (r["id"],))] if has_tags else []
+            impls[r["name"].lower()] = {"name": r["name"], "summary": r["summary"], "tags": tags}
+    if "samples" in tables and "implementation" in _columns(conn, "samples"):
+        old = [dict(r) for r in conn.execute("SELECT * FROM samples")]
+        per = {}
+        for s in old:
+            per[s["implementation"].lower()] = per.get(s["implementation"].lower(), 0) + 1
+        conn.execute("ALTER TABLE samples RENAME TO samples_v5")
+        conn.executescript(SCHEMA)
+        for s in old:
+            impl = impls.get(s["implementation"].lower(), {"name": s["implementation"], "summary": "", "tags": []})
+            head = re.split(r"[:(\n]", s["note"] or "", 1)[0].strip()
+            name = head if (per[s["implementation"].lower()] > 1 and head and len(head) <= 60) else impl["name"]
+            conn.execute(
+                "INSERT INTO samples(uid, name, summary, tags, design, language, profile, spec_sha, note, files, "
+                "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (s["uid"], name, impl["summary"], json.dumps(_norm_tags(impl["tags"] + [s["language"]])),
+                 slug(impl["name"]), s["language"], s["profile"], s["spec_sha"], s["note"] or "", s["files"],
+                 s["created_at"], s["updated_at"]))
+        conn.execute("DROP TABLE samples_v5")
+    if "skills" in tables and "description" in _columns(conn, "skills"):
+        conn.execute("ALTER TABLE skills RENAME COLUMN description TO summary")
+    if "skills" in tables and "tags" not in _columns(conn, "skills"):
+        conn.execute("ALTER TABLE skills ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
+    for t in ("impl_fts", "interactions", "implementation_tags", "tags", "implementations", "spec_versions",
+              "translations"):
+        if t in tables:
+            conn.execute(f"DROP TABLE {t}")
+    conn.execute("DELETE FROM tombstones WHERE entity NOT IN ('sample', 'skill')")
+
+
+def connect(path=None, backup=True):
     path = Path(path or os.environ.get("SYSDESIGN_DB") or DEFAULT_DB).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
+    legacy = "implementations" in _tables(conn) or (
+        "samples" in _tables(conn) and "implementation" in _columns(conn, "samples"))
+    if legacy and backup:  # one copy of the old file before the shape changes
+        conn.close()
+        bak = path.with_name(path.name + ".v5.bak")
+        if not bak.exists():
+            shutil.copy2(path, bak)
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
-    # v1 -> v2: interactions.updated_at
-    if "updated_at" not in [r[1] for r in conn.execute("PRAGMA table_info(interactions)")]:
-        conn.execute("ALTER TABLE interactions ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
-        conn.execute("UPDATE interactions SET updated_at = created_at")
-    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
-                 (str(SCHEMA_VERSION),))
+    if legacy:
+        with conn:
+            _migrate_v5(conn)
+    conn.execute(FTS)
+    if legacy or meta_get(conn, "schema_version") != str(SCHEMA_VERSION):
+        reindex_all(conn)
+    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
     conn.commit()
     return conn
 
@@ -181,14 +220,31 @@ def _untomb(conn, entity, key):
     conn.execute("DELETE FROM tombstones WHERE entity = ? AND key = ?", (entity, key))
 
 
-def _inter_keys(conn, impl_id):
-    """(row id, ikey) of every interaction touching impl_id."""
-    return [(r["id"], ikey(r["s"], r["kind"], r["t"])) for r in conn.execute(
-        "SELECT i.id, i.kind, s.name AS s, t.name AS t FROM interactions i "
-        "JOIN implementations s ON s.id = i.source_id JOIN implementations t ON t.id = i.target_id "
-        "WHERE i.source_id = ? OR i.target_id = ?", (impl_id, impl_id))]
+# ---------------------------------------------------------------- search index (derived)
+BODY_MAX = 200_000
 
 
+def reindex(conn, kind, uid):
+    conn.execute("DELETE FROM catalog_fts WHERE kind = ? AND uid = ?", (kind, uid))
+    table = COLS[kind][0]
+    r = conn.execute(f"SELECT * FROM {table} WHERE uid = ?", (uid,)).fetchone()
+    if not r:
+        return
+    files = json.loads(r["files"])
+    extra = [r["note"], r["design"] or "", r["language"]] if kind == "sample" else [r["project"] or ""]
+    body = "\n".join(extra + list(files) + [files[p] for p in sorted(files)])[:BODY_MAX]
+    conn.execute("INSERT INTO catalog_fts(kind, uid, name, summary, tags, body) VALUES (?,?,?,?,?,?)",
+                 (kind, uid, r["name"], r["summary"], " ".join(json.loads(r["tags"])), body))
+
+
+def reindex_all(conn):
+    conn.execute("DELETE FROM catalog_fts")
+    for kind, (table, _) in COLS.items():
+        for (uid,) in conn.execute(f"SELECT uid FROM {table}").fetchall():
+            reindex(conn, kind, uid)
+
+
+# ---------------------------------------------------------------- helpers
 def _norm_tags(tags):
     out = []
     for t in tags or []:
@@ -199,180 +255,189 @@ def _norm_tags(tags):
     return out
 
 
-def _impl_id(conn, ref):
-    """Resolve an implementation by numeric id or name."""
-    if str(ref).isdigit():
-        row = conn.execute("SELECT id FROM implementations WHERE id = ?", (int(ref),)).fetchone()
-    else:
-        row = conn.execute("SELECT id FROM implementations WHERE name = ?", (ref,)).fetchone()
-    if not row:
-        raise SystemExit(json.dumps({"error": f"implementation not found: {ref}"}))
-    return row["id"]
-
-
-def _tags_of(conn, impl_id):
-    return [r["name"] for r in conn.execute(
-        "SELECT t.name FROM tags t JOIN implementation_tags it ON it.tag_id = t.id "
-        "WHERE it.implementation_id = ? ORDER BY t.name", (impl_id,))]
-
-
-def _set_tags(conn, impl_id, tags):
-    conn.execute("DELETE FROM implementation_tags WHERE implementation_id = ?", (impl_id,))
-    for t in _norm_tags(tags):
-        conn.execute("INSERT OR IGNORE INTO tags(name) VALUES (?)", (t,))
-        tid = conn.execute("SELECT id FROM tags WHERE name = ?", (t,)).fetchone()["id"]
-        conn.execute("INSERT OR IGNORE INTO implementation_tags VALUES (?, ?)", (impl_id, tid))
-    conn.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM implementation_tags)")
-
-
-def _reindex(conn, impl_id):
-    conn.execute("DELETE FROM impl_fts WHERE rowid = ?", (impl_id,))
-    r = conn.execute("SELECT name, summary, description FROM implementations WHERE id = ?",
-                     (impl_id,)).fetchone()
-    if r:
-        body = r["description"]
-        for f in (design_file(r["name"]), workflow_file(r["name"])):
-            if f.exists():
-                body += "\n\n" + f.read_text()
-        conn.execute(
-            "INSERT INTO impl_fts(rowid, name, summary, description, tags) VALUES (?,?,?,?,?)",
-            (impl_id, r["name"], r["summary"], body, " ".join(_tags_of(conn, impl_id))),
-        )
-
-
-def _row(conn, impl_id, full=True):
-    r = conn.execute("SELECT * FROM implementations WHERE id = ?", (impl_id,)).fetchone()
-    d = dict(r)
-    d["tags"] = _tags_of(conn, impl_id)
-    if not full:
-        d.pop("description", None)
-    return d
-
-
-def _interactions(conn, impl_id):
-    q = """SELECT i.id, i.kind, i.protocol, i.description,
-                  s.name AS source, t.name AS target
-           FROM interactions i
-           JOIN implementations s ON s.id = i.source_id
-           JOIN implementations t ON t.id = i.target_id
-           WHERE i.{col} = ? ORDER BY i.kind, s.name, t.name"""
-    return {
-        "outgoing": [dict(r) for r in conn.execute(q.format(col="source_id"), (impl_id,))],
-        "incoming": [dict(r) for r in conn.execute(q.format(col="target_id"), (impl_id,))],
-    }
-
-
 def _read_text(value):
-    """Allow '@path/to/file.md' or '-' (stdin) for long descriptions."""
+    """Allow '@path/to/file.md' or '-' (stdin) for long text."""
     if value is None:
         return None
     if value == "-":
         return sys.stdin.read()
     if value.startswith("@"):
-        return Path(value[1:]).expanduser().read_text()
+        return Path(value[1:]).expanduser().read_text(encoding="utf-8")
     return value
 
 
 def _fts_query(text):
-    """Turn free text into a forgiving FTS5 query: each word prefix-matched, OR'd."""
+    """Free text -> forgiving FTS5 query: each word prefix-matched, OR'd."""
     words = [w for w in "".join(c if c.isalnum() else " " for c in text).split() if w]
     return " OR ".join(f'"{w}"*' for w in words)
 
 
-# ---------------------------------------------------------------- commands
-def cmd_add(conn, a):
-    ts = now()
-    cur = conn.execute(
-        "INSERT INTO implementations(name, summary, description, language, status, source, "
-        "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-        (a.name, a.summary, _read_text(a.description) or "", a.language, a.status, a.source, ts, ts),
-    )
-    iid = cur.lastrowid
-    _untomb(conn, "impl", a.name.lower())
-    _set_tags(conn, iid, a.tags)
-    _reindex(conn, iid)
-    conn.commit()
-    return _row(conn, iid)
+def _fail(msg, **extra):
+    raise SystemExit(json.dumps({"error": msg, **extra}))
 
 
-def cmd_update(conn, a):
-    iid = _impl_id(conn, a.ref)
-    ts = now()
-    old_name = _row(conn, iid)["name"]
-    renamed = a.name is not None and a.name.lower() != old_name.lower()
-    if renamed:  # sync identity is the name: old name and its interaction keys become deletions
-        _tomb(conn, "impl", old_name.lower(), ts)
-        for _, k in _inter_keys(conn, iid):
-            _tomb(conn, "inter", k, ts)
-    fields = {k: v for k, v in {
-        "name": a.name, "summary": a.summary, "description": _read_text(a.description),
-        "language": a.language, "status": a.status, "source": a.source,
-    }.items() if v is not None}
-    sets = "".join(f"{k} = ?, " for k in fields)
-    conn.execute(f"UPDATE implementations SET {sets}updated_at = ? WHERE id = ?", (*fields.values(), ts, iid))
-    if renamed:
-        _untomb(conn, "impl", a.name.lower())
-        conn.execute("UPDATE samples SET implementation = ?, updated_at = ? WHERE implementation = ?",
-                     (a.name, ts, old_name))
-        conn.execute("UPDATE interactions SET updated_at = ? WHERE source_id = ? OR target_id = ?", (ts, iid, iid))
-        for _, k in _inter_keys(conn, iid):
-            _untomb(conn, "inter", k)
-    if a.tags is not None:
-        _set_tags(conn, iid, a.tags)
+SKIP_DIRS = {".git", "node_modules", "vendor", "target", "dist", "build", "__pycache__", ".venv", "venv", ".idea"}
+MAX_FILE, MAX_TOTAL, MAX_FILES = 512 * 1024, 5 * 1024 * 1024, 300
+
+
+def collect(paths):
+    """Text files under paths -> ({relative path: text}, skipped). Binary, large and hidden files are skipped."""
+    files, skipped, total = {}, [], 0
+    for p in (Path(x).expanduser() for x in paths):
+        if p.is_file():
+            items = [(p, p.name)]
+        elif p.is_dir():
+            items = [(f, f.relative_to(p).as_posix()) for f in sorted(p.rglob("*")) if f.is_file()
+                     and not any(x in SKIP_DIRS or x.startswith(".") for x in f.relative_to(p).parts)]
+        else:
+            _fail(f"not found: {p}")
+        for f, rel in items:
+            try:
+                text = f.read_text(encoding="utf-8") if f.stat().st_size <= MAX_FILE else None
+            except UnicodeDecodeError:
+                text = None
+            if text is None or "\x00" in text:
+                skipped.append(rel)
+                continue
+            total += len(text.encode())
+            files[rel] = text
+            if len(files) > MAX_FILES or total > MAX_TOTAL:
+                _fail(f"too large (>{MAX_FILES} files or >5 MiB of text); pass only the relevant files")
+    if not files:
+        _fail("no text files found")
+    return files, skipped
+
+
+def _write_files(files, out, force):
+    out = Path(out).expanduser()
+    bad = [p for p in files if Path(p).is_absolute() or ".." in Path(p).parts]
+    if bad:
+        return {"error": "unsafe paths in the stored record", "paths": bad}
+    clash = [p for p in files if (out / p).exists()]
+    if clash and not force:
+        return {"error": "files already exist (pass --force to overwrite)", "existing": clash}
+    for p, t in files.items():
+        (out / p).parent.mkdir(parents=True, exist_ok=True)
+        (out / p).write_text(t, encoding="utf-8")
+    return {"written": str(out), "files": sorted(files)}
+
+
+def _frontmatter(text):
+    meta = {}
+    if text.startswith("---"):
+        for line in text.splitlines()[1:]:
+            if line.strip() == "---":
+                break
+            k, sep, v = line.partition(":")
+            if sep:
+                meta[k.strip().lower()] = v.strip().strip("'\"")
+    return meta
+
+
+def _design_text(design):
+    f = design_file(design) if design else None
+    return f.read_text(encoding="utf-8") if f and f.exists() else None
+
+
+def _resolve(conn, kind, ref):
+    """sample: uid, uid prefix or exact name; skill: name or uid."""
+    table = COLS[kind][0]
+    if kind == "skill":
+        rows = conn.execute("SELECT * FROM skills WHERE uid = ?", (slug(ref),)).fetchall()
     else:
-        tags = _tags_of(conn, iid)
-        if a.add_tags or a.remove_tags:
-            rm = set(_norm_tags(a.remove_tags))
-            _set_tags(conn, iid, [t for t in tags if t not in rm] + _norm_tags(a.add_tags))
-    _reindex(conn, iid)
-    conn.commit()
-    return _row(conn, iid)
+        rows = conn.execute("SELECT * FROM samples WHERE uid LIKE ?", (ref + "%",)).fetchall() or \
+            conn.execute("SELECT * FROM samples WHERE lower(name) = lower(?)", (ref,)).fetchall()
+    if len(rows) != 1:
+        _fail(f"{kind} {ref!r} matched {len(rows)} records",
+              matches=[{"uid": r["uid"], "name": r["name"]} for r in rows][:20])
+    return rows[0]
 
 
-def cmd_get(conn, a):
-    iid = _impl_id(conn, a.ref)
-    d = _row(conn, iid)
-    d["interactions"] = _interactions(conn, iid)
-    f = design_file(d["name"])
-    d["design"] = str(f) if f.exists() else None
-    d["samples"] = [dict(r) for r in conn.execute(
-        "SELECT uid, language, profile, note, created_at FROM samples WHERE implementation = ? "
-        "ORDER BY created_at", (d["name"],))]
+def _record(kind, r, files=False):
+    d = {k: r[k] for k in COLS[kind][1] if k != "files"}
+    d["kind"] = kind
+    d["tags"] = json.loads(r["tags"])
+    fl = json.loads(r["files"])
+    d["files"] = fl if files else sorted(fl)
+    if kind == "sample":
+        spec = _design_text(r["design"])
+        d["stale"] = bool(spec is not None and r["spec_sha"] and r["spec_sha"] != sha(spec))
+        d["design_file"] = str(design_file(r["design"])) if spec is not None else None
     return d
 
 
-def cmd_search(conn, a):
-    tags = _norm_tags(a.tag)
-    params, where = [], []
-    if a.query:
-        fq = _fts_query(a.query)
-        if not fq:
-            return []
-        sql = ("SELECT i.id, bm25(impl_fts, 10.0, 5.0, 1.0, 3.0) AS score, "
-               "snippet(impl_fts, 2, '[', ']', '…', 12) AS snippet "
-               "FROM impl_fts JOIN implementations i ON i.id = impl_fts.rowid "
-               "WHERE impl_fts MATCH ?")
-        params.append(fq)
-    else:
-        sql = "SELECT i.id, 0 AS score, NULL AS snippet FROM implementations i WHERE 1=1"
-    for t in tags:  # AND semantics across tags
-        where.append("EXISTS (SELECT 1 FROM implementation_tags it JOIN tags t ON t.id = it.tag_id "
-                     "WHERE it.implementation_id = i.id AND t.name = ?)")
-        params.append(t)
-    if a.status:
-        where.append("i.status = ?")
-        params.append(a.status)
-    if where:
-        sql += " AND " + " AND ".join(where)
-    sql += " ORDER BY score, i.updated_at DESC LIMIT ?"
-    params.append(a.limit)
+# ---------------------------------------------------------------- search / list
+def _git_docs():
+    """Designs and workflows in the repo: (kind, name, path, text)."""
     out = []
-    for r in conn.execute(sql, params):
-        d = _row(conn, r["id"], full=False)
-        if r["snippet"]:
-            d["match"] = r["snippet"]
-        out.append(d)
+    for kind, d, fname in (("design", designs_dir(), "spec.md"), ("workflow", workflows_dir(), "workflow.md")):
+        for f in sorted(d.glob(f"*/{fname}")) if d.exists() else []:
+            out.append((kind, f.parent.name, f, f.read_text(encoding="utf-8", errors="replace")))
     return out
+
+
+def _doc_hits(query, tags, limit):
+    words = [w.lower() for w in re.findall(r"\w+", query or "")]
+    hits = []
+    for kind, name, path, text in _git_docs():
+        meta = _frontmatter(text)
+        doc_tags = _norm_tags(meta.get("tags", "").strip("[]").split(","))
+        if tags and not set(tags) <= set(doc_tags):
+            continue
+        low = text.lower()
+        score = sum(low.count(w) for w in words) + sum(5 for w in words if w in name.lower())
+        if words and not score:
+            continue
+        hit = {"kind": kind, "name": meta.get("name", name), "summary": meta.get("summary", ""),
+               "tags": doc_tags, "file": str(path), "_score": score}
+        if words:
+            i = low.find(next((w for w in words if w in low), words[0]))
+            hit["match"] = re.sub(r"\s+", " ", text[max(0, i - 60): i + 100]).strip()
+        hits.append(hit)
+    hits.sort(key=lambda h: -h["_score"])
+    for h in hits:
+        h.pop("_score")
+    return hits[:limit]
+
+
+def cmd_search(conn, a):
+    tags, kinds = _norm_tags(a.tag), set(a.kind or ["sample", "skill", "design", "workflow"])
+    out = []
+    db_kinds = kinds & {"sample", "skill"}
+    if db_kinds:
+        if a.query:
+            fq = _fts_query(a.query)
+            if not fq:
+                return []
+            rows = conn.execute(
+                "SELECT kind, uid, snippet(catalog_fts, 5, '[', ']', '…', 12) AS snip, "
+                "bm25(catalog_fts, 0, 0, 10.0, 5.0, 3.0, 1.0) AS score FROM catalog_fts WHERE catalog_fts MATCH ? "
+                "ORDER BY score", (fq,)).fetchall()
+        else:
+            rows = [{"kind": k, "uid": r["uid"], "snip": None} for k, (t, _) in COLS.items()
+                    for r in conn.execute(f"SELECT uid FROM {t} ORDER BY updated_at DESC")]
+        for r in rows:
+            if r["kind"] not in db_kinds:
+                continue
+            rec = conn.execute(f"SELECT * FROM {COLS[r['kind']][0]} WHERE uid = ?", (r["uid"],)).fetchone()
+            if not rec or (tags and not set(tags) <= set(json.loads(rec["tags"]))):
+                continue
+            d = {"kind": r["kind"], "uid": rec["uid"], "name": rec["name"], "summary": rec["summary"],
+                 "tags": json.loads(rec["tags"])}
+            if r["kind"] == "sample":
+                d.update(language=rec["language"], design=rec["design"])
+            if r["snip"]:
+                d["match"] = r["snip"]
+            out.append(d)
+    if kinds & {"design", "workflow"} and not a.db_only:
+        out += [h for h in _doc_hits(a.query, tags, 10 ** 6) if h["kind"] in kinds]
+    # --limit applies per kind, so code hits never crowd out designs or the other way round
+    seen, kept = {}, []
+    for h in out:
+        seen[h["kind"]] = seen.get(h["kind"], 0) + 1
+        if seen[h["kind"]] <= a.limit:
+            kept.append(h)
+    return kept
 
 
 def cmd_list(conn, a):
@@ -381,260 +446,213 @@ def cmd_list(conn, a):
 
 
 def cmd_tags(conn, a):
-    return [dict(r) for r in conn.execute(
-        "SELECT t.name, COUNT(it.implementation_id) AS count FROM tags t "
-        "LEFT JOIN implementation_tags it ON it.tag_id = t.id GROUP BY t.id ORDER BY count DESC, t.name")]
+    count = {}
+    for _, (table, _) in COLS.items():
+        for (t,) in conn.execute(f"SELECT tags FROM {table}"):
+            for tag in json.loads(t):
+                count[tag] = count.get(tag, 0) + 1
+    return [{"name": k, "count": v} for k, v in sorted(count.items(), key=lambda x: (-x[1], x[0]))]
 
 
-def cmd_link(conn, a):
-    if a.kind not in INTERACTION_KINDS:
-        raise SystemExit(json.dumps({"error": f"kind must be one of {list(INTERACTION_KINDS)}"}))
-    s, t = _impl_id(conn, a.source), _impl_id(conn, a.target)
-    ts = now()
-    conn.execute(
-        "INSERT INTO interactions(source_id, target_id, kind, protocol, description, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?) ON CONFLICT(source_id, target_id, kind) DO UPDATE SET "
-        "protocol = excluded.protocol, description = excluded.description, updated_at = excluded.updated_at",
-        (s, t, a.kind, a.protocol, _read_text(a.description) or "", ts, ts),
-    )
-    _untomb(conn, "inter", ikey(_row(conn, s)["name"], a.kind, _row(conn, t)["name"]))
+def cmd_get(conn, a):
+    """A sample or a skill by uid / name (tries both)."""
+    for kind in (a.kind,) if a.kind else ("sample", "skill"):
+        try:
+            return _record(kind, _resolve(conn, kind, a.ref))
+        except SystemExit:
+            continue
+    _fail(f"no sample or skill matches {a.ref!r}")
+
+
+# ---------------------------------------------------------------- samples
+def _sample_fields(a, old=None):
+    return {
+        "name": a.name or (old["name"] if old else None),
+        "summary": _read_text(a.summary) if a.summary is not None else (old["summary"] if old else ""),
+        "note": _read_text(a.note) if a.note is not None else (old["note"] if old else ""),
+        "design": slug(a.design) if a.design else (old["design"] if old else None),
+        "language": (a.language or (old["language"] if old else "")).lower(),
+    }
+
+
+def cmd_sample_add(conn, a):
+    f = _sample_fields(a)
+    if not f["name"] or not f["language"]:
+        return {"error": "pass --name and --language"}
+    profile = a.profile or profile_for(f["language"])
+    files, skipped = collect(a.paths)
+    spec = _design_text(f["design"])
+    tags = _norm_tags((a.tags or []) + [f["language"]])
+    ts, uid = now(), str(uuid.uuid4())
+    conn.execute("INSERT INTO samples(uid, name, summary, tags, design, language, profile, spec_sha, note, files, "
+                 "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                 (uid, f["name"], f["summary"], json.dumps(tags), f["design"], f["language"], profile,
+                  sha(spec) if spec else None, f["note"], json.dumps(files, ensure_ascii=False), ts, ts))
+    reindex(conn, "sample", uid)
     conn.commit()
-    return _interactions(conn, s)
+    out = _record("sample", _resolve(conn, "sample", uid))
+    out["skipped_binary_or_large"] = skipped
+    if f["design"] and spec is None:
+        out["warning"] = f"no design file {design_file(f['design'])} (kept as a plain reference)"
+    return out
 
 
-def cmd_unlink(conn, a):
-    s, t = _impl_id(conn, a.source), _impl_id(conn, a.target)
-    sql, params = "SELECT kind FROM interactions WHERE source_id = ? AND target_id = ?", [s, t]
-    if a.kind:
-        sql += " AND kind = ?"
-        params.append(a.kind)
-    kinds = [r["kind"] for r in conn.execute(sql, params)]
-    sname, tname = _row(conn, s)["name"], _row(conn, t)["name"]
-    for k in kinds:
-        conn.execute("DELETE FROM interactions WHERE source_id = ? AND target_id = ? AND kind = ?", (s, t, k))
-        _tomb(conn, "inter", ikey(sname, k, tname))
+def cmd_sample_update(conn, a):
+    old = _resolve(conn, "sample", a.ref)
+    f = _sample_fields(a, old)
+    tags = json.loads(old["tags"])
+    if a.tags is not None:
+        tags = _norm_tags(a.tags)
+    tags = [t for t in tags if t not in _norm_tags(a.remove_tags)] + _norm_tags(a.add_tags)
+    files = json.loads(old["files"])
+    if a.files:
+        files, _ = collect(a.files)
+    spec_sha = old["spec_sha"]
+    if a.files or a.design or a.restamp:  # code (re)written against the current design
+        spec = _design_text(f["design"])
+        spec_sha = sha(spec) if spec else None
+    conn.execute("UPDATE samples SET name=?, summary=?, tags=?, design=?, language=?, note=?, files=?, spec_sha=?, "
+                 "updated_at=? WHERE uid=?",
+                 (f["name"], f["summary"], json.dumps(_norm_tags(tags)), f["design"], f["language"], f["note"],
+                  json.dumps(files, ensure_ascii=False), spec_sha, now(), old["uid"]))
+    reindex(conn, "sample", old["uid"])
     conn.commit()
-    return {"removed": len(kinds)}
+    return _record("sample", _resolve(conn, "sample", old["uid"]))
 
 
-def cmd_delete(conn, a):
-    iid = _impl_id(conn, a.ref)
-    name = _row(conn, iid)["name"]
-    ts = now()
-    _tomb(conn, "impl", name.lower(), ts)
-    for _, k in _inter_keys(conn, iid):
-        _tomb(conn, "inter", k, ts)
-    for r in conn.execute("SELECT uid FROM samples WHERE implementation = ?", (name,)).fetchall():
-        _tomb(conn, "sample", r["uid"], ts)
-    conn.execute("DELETE FROM samples WHERE implementation = ?", (name,))
-    conn.execute("DELETE FROM impl_fts WHERE rowid = ?", (iid,))
-    conn.execute("DELETE FROM implementations WHERE id = ?", (iid,))
-    conn.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM implementation_tags)")
+def cmd_sample_list(conn, a):
+    sql, params = "SELECT * FROM samples WHERE 1=1", []
+    if a.design:
+        sql += " AND design = ?"
+        params.append(slug(a.design))
+    if a.language:
+        sql += " AND language = ?"
+        params.append(a.language.lower())
+    return [_record("sample", r) for r in conn.execute(sql + " ORDER BY design, name, created_at", params)]
+
+
+def cmd_sample_get(conn, a):
+    r = _resolve(conn, "sample", a.ref)
+    files = json.loads(r["files"])
+    if a.out:
+        return _write_files(files, a.out, a.force)
+    if a.files:
+        return "\n".join(f"===== {p} =====\n{t}" for p, t in sorted(files.items()))
+    return _record("sample", r)
+
+
+def cmd_sample_delete(conn, a):
+    r = _resolve(conn, "sample", a.ref)
+    conn.execute("DELETE FROM samples WHERE uid = ?", (r["uid"],))
+    conn.execute("DELETE FROM catalog_fts WHERE kind = 'sample' AND uid = ?", (r["uid"],))
+    _tomb(conn, "sample", r["uid"])
     conn.commit()
-    return {"deleted": name}
+    return {"deleted": r["uid"], "name": r["name"]}
 
 
-def cmd_graph(conn, a):
-    """Mermaid flowchart of interactions; optionally around one implementation, N hops deep."""
-    edges = [dict(r) for r in conn.execute(
-        "SELECT s.id AS sid, s.name AS source, t.id AS tid, t.name AS target, i.kind, i.protocol "
-        "FROM interactions i JOIN implementations s ON s.id = i.source_id "
-        "JOIN implementations t ON t.id = i.target_id")]
-    if a.ref:
-        keep = {_impl_id(conn, a.ref)}
-        for _ in range(a.depth):
-            keep |= {e["tid"] for e in edges if e["sid"] in keep} | {e["sid"] for e in edges if e["tid"] in keep}
-        edges = [e for e in edges if e["sid"] in keep and e["tid"] in keep]
-    lines = ["flowchart LR"]
-    nodes = {}
-    for e in edges:
-        nodes[e["sid"]], nodes[e["tid"]] = e["source"], e["target"]
-    for nid, name in sorted(nodes.items()):
-        lines.append(f'    n{nid}["{name}"]')
-    for e in edges:
-        label = e["kind"] + (f" / {e['protocol']}" if e["protocol"] else "")
-        lines.append(f'    n{e["sid"]} -- "{label}" --> n{e["tid"]}')
-    return "\n".join(lines)
+# ---------------------------------------------------------------- skills
+def cmd_skill_add(conn, a):
+    folder = Path(a.folder).expanduser()
+    if not (folder / "SKILL.md").is_file():
+        return {"error": f"no SKILL.md in {folder}"}
+    files, skipped = collect([folder])
+    fm = _frontmatter(files["SKILL.md"])
+    name = a.name or fm.get("name") or folder.resolve().name
+    old = conn.execute("SELECT * FROM skills WHERE uid = ?", (slug(name),)).fetchone()
+    summary = _read_text(a.summary) or (old["summary"] if old else None) or fm.get("description", "")
+    tags = _norm_tags(a.tags) if a.tags is not None else (json.loads(old["tags"]) if old else [])
+    project = a.project if a.project is not None else (old["project"] if old else None)
+    uid, ts = slug(name), now()
+    conn.execute("INSERT OR REPLACE INTO skills(uid, name, summary, tags, project, files, created_at, updated_at) "
+                 "VALUES (?,?,?,?,?,?,?,?)",
+                 (uid, name, summary.strip(), json.dumps(tags), project, json.dumps(files, ensure_ascii=False),
+                  old["created_at"] if old else ts, ts))
+    _untomb(conn, "skill", uid)
+    reindex(conn, "skill", uid)
+    conn.commit()
+    out = _record("skill", _resolve(conn, "skill", uid))
+    out.update(updated=old is not None, skipped_binary_or_large=skipped)
+    return out
 
 
+def cmd_skill_update(conn, a):
+    old = _resolve(conn, "skill", a.ref)
+    tags = _norm_tags(a.tags) if a.tags is not None else json.loads(old["tags"])
+    tags = [t for t in tags if t not in _norm_tags(a.remove_tags)] + _norm_tags(a.add_tags)
+    conn.execute("UPDATE skills SET summary=?, tags=?, project=?, updated_at=? WHERE uid=?",
+                 (_read_text(a.summary) if a.summary is not None else old["summary"], json.dumps(_norm_tags(tags)),
+                  a.project if a.project is not None else old["project"], now(), old["uid"]))
+    reindex(conn, "skill", old["uid"])
+    conn.commit()
+    return _record("skill", _resolve(conn, "skill", old["uid"]))
+
+
+def cmd_skill_list(conn, a):
+    sql, params = "SELECT * FROM skills", []
+    if a.project:
+        sql += " WHERE project = ? COLLATE NOCASE"
+        params.append(a.project)
+    return [_record("skill", r) for r in conn.execute(sql + " ORDER BY name", params)]
+
+
+def cmd_skill_get(conn, a):
+    r = _resolve(conn, "skill", a.ref)
+    if a.files:
+        return "\n".join(f"===== {p} =====\n{t}" for p, t in sorted(json.loads(r["files"]).items()))
+    return _record("skill", r)
+
+
+def cmd_skill_install(conn, a):
+    """Write the skill to DEST/<uid>/ (DEST = ~/.claude/skills or <repo>/.claude/skills)."""
+    r = _resolve(conn, "skill", a.ref)
+    res = _write_files(json.loads(r["files"]), Path(a.dest).expanduser() / r["uid"], a.force)
+    return {"installed": res.pop("written"), **res} if "written" in res else res
+
+
+def cmd_skill_delete(conn, a):
+    r = _resolve(conn, "skill", a.ref)
+    conn.execute("DELETE FROM skills WHERE uid = ?", (r["uid"],))
+    conn.execute("DELETE FROM catalog_fts WHERE kind = 'skill' AND uid = ?", (r["uid"],))
+    _tomb(conn, "skill", r["uid"])
+    conn.commit()
+    return {"deleted": r["name"]}
+
+
+# ---------------------------------------------------------------- backup / info
 def cmd_export(conn, a):
-    impls = [_row(conn, r["id"]) for r in conn.execute("SELECT id FROM implementations ORDER BY name")]
-    inter = [dict(r) for r in conn.execute(
-        "SELECT s.name AS source, t.name AS target, i.kind, i.protocol, i.description "
-        "FROM interactions i JOIN implementations s ON s.id = i.source_id "
-        "JOIN implementations t ON t.id = i.target_id ORDER BY s.name, t.name")]
-    skills = [dict(r) for r in conn.execute("SELECT * FROM skills ORDER BY uid")]
-    for d in skills:
-        d["files"] = json.loads(d["files"])
-    data = {"schema_version": SCHEMA_VERSION, "implementations": impls, "interactions": inter,
-            "skills": skills}
+    data = {"schema_version": SCHEMA_VERSION}
+    for kind, (table, cols) in COLS.items():
+        data[table] = [{c: (json.loads(r[c]) if c in ("tags", "files") else r[c]) for c in cols}
+                       for r in conn.execute(f"SELECT * FROM {table} ORDER BY name")]
     if a.file:
         Path(a.file).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-        return {"exported": a.file, "implementations": len(impls), "interactions": len(inter),
-                "skills": len(skills)}
+        return {"exported": a.file, **{t: len(data[t]) for t in ("samples", "skills")}}
     return data
 
 
 def cmd_import(conn, a):
     data = json.loads(Path(a.file).read_text(encoding="utf-8"))
-    n = 0
-    for d in data.get("implementations", []):
-        row = conn.execute("SELECT id FROM implementations WHERE name = ?", (d["name"],)).fetchone()
-        vals = (d.get("summary", ""), d.get("description", ""), d.get("language"),
-                d.get("status", "active"), d.get("source"))
-        ts = now()
-        if row:
-            iid = row["id"]
-            conn.execute("UPDATE implementations SET summary=?, description=?, language=?, status=?, "
-                         "source=?, updated_at=? WHERE id=?", (*vals, ts, iid))
-        else:
-            iid = conn.execute("INSERT INTO implementations(name, summary, description, language, status, "
-                               "source, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-                               (d["name"], *vals, ts, ts)).lastrowid
-        _untomb(conn, "impl", d["name"].lower())
-        _set_tags(conn, iid, d.get("tags", []))
-        _reindex(conn, iid)
-        n += 1
-    for e in data.get("interactions", []):
-        s, t = _impl_id(conn, e["source"]), _impl_id(conn, e["target"])
-        ts = now()
-        conn.execute(
-            "INSERT INTO interactions(source_id, target_id, kind, protocol, description, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?) ON CONFLICT(source_id, target_id, kind) DO UPDATE SET "
-            "protocol=excluded.protocol, description=excluded.description, updated_at=excluded.updated_at",
-            (s, t, e["kind"], e.get("protocol"), e.get("description", ""), ts, ts))
-        _untomb(conn, "inter", ikey(e["source"], e["kind"], e["target"]))
-    for d in data.get("skills", []):
-        _skill_upsert(conn, d["name"], d["description"], d.get("project"), d["files"])
+    n = {}
+    for kind, (table, cols) in COLS.items():
+        for d in data.get(table, []):
+            vals = [json.dumps(d.get(c, [] if c == "tags" else {}), ensure_ascii=False) if c in ("tags", "files")
+                    else d.get(c) for c in cols]
+            conn.execute(f"INSERT OR REPLACE INTO {table}({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                         vals)
+            _untomb(conn, kind, d["uid"])
+            reindex(conn, kind, d["uid"])
+            n[table] = n.get(table, 0) + 1
     conn.commit()
-    return {"imported_implementations": n, "imported_interactions": len(data.get("interactions", [])),
-            "imported_skills": len(data.get("skills", []))}
+    return {"imported": n}
 
 
 def cmd_info(conn, a):
     path = conn.execute("PRAGMA database_list").fetchone()["file"]
-    count = lambda t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-    return {"db": path, "env_file": str(envfile.env_path()),
+    count = lambda t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: E731
+    return {"db": path, "env_file": str(envfile.env_path()), "schema_version": SCHEMA_VERSION,
             "storage": a.storage or os.environ.get("SYSDESIGN_STORAGE"),
-            "implementations": count("implementations"), "tags": count("tags"),
-            "interactions": count("interactions"), "samples": count("samples"), "skills": count("skills"),
-            "tombstones": count("tombstones"), "designs_dir": str(designs_dir())}
-
-
-# ---------------------------------------------------------------- skills
-SKILL_SKIP = {".git", "__pycache__", "node_modules", ".venv", "venv"}
-SKILL_MAX_FILE, SKILL_MAX_TOTAL = 512 * 1024, 5 * 1024 * 1024
-
-
-def _skill_files(folder):
-    """Text files of a skill folder as {relative posix path: text}; binary and large files are skipped."""
-    folder = Path(folder).expanduser()
-    if not (folder / "SKILL.md").is_file():
-        raise SystemExit(json.dumps({"error": f"no SKILL.md in {folder}"}))
-    files, skipped, total = {}, [], 0
-    for f in sorted(folder.rglob("*")):
-        rel = f.relative_to(folder)
-        if not f.is_file() or any(p in SKILL_SKIP for p in rel.parts):
-            continue
-        try:
-            text = f.read_text(encoding="utf-8") if f.stat().st_size <= SKILL_MAX_FILE else None
-        except UnicodeDecodeError:
-            text = None
-        if text is None or "\x00" in text:
-            skipped.append(rel.as_posix())
-            continue
-        total += len(text.encode("utf-8"))
-        if total > SKILL_MAX_TOTAL:
-            raise SystemExit(json.dumps({"error": "skill folder has more than 5 MiB of text"}))
-        files[rel.as_posix()] = text
-    return files, skipped
-
-
-def _frontmatter_name(text):
-    if text.startswith("---"):
-        for line in text.splitlines()[1:]:
-            if line.strip() == "---":
-                break
-            if line.startswith("name:"):
-                return line[5:].strip().strip("'\"") or None
-    return None
-
-
-def _skill_upsert(conn, name, description, project, files):
-    uid, ts = slug(name), now()
-    old = conn.execute("SELECT created_at FROM skills WHERE uid = ?", (uid,)).fetchone()
-    conn.execute("INSERT OR REPLACE INTO skills(uid, name, description, project, files, created_at, updated_at) "
-                 "VALUES (?,?,?,?,?,?,?)",
-                 (uid, name, description, project, json.dumps(files, ensure_ascii=False),
-                  old["created_at"] if old else ts, ts))
-    _untomb(conn, "skill", uid)
-    return uid, old is not None
-
-
-def _skill(conn, ref):
-    r = conn.execute("SELECT * FROM skills WHERE uid = ?", (slug(ref),)).fetchone()
-    if not r:
-        raise SystemExit(json.dumps({"error": f"skill not found: {ref}"}))
-    return r
-
-
-def cmd_skill_add(conn, a):
-    files, skipped = _skill_files(a.folder)
-    name = a.name or _frontmatter_name(files["SKILL.md"]) or Path(a.folder).expanduser().resolve().name
-    old = conn.execute("SELECT description, project FROM skills WHERE uid = ?", (slug(name),)).fetchone()
-    desc = _read_text(a.description) or (old["description"] if old else None)
-    if not desc:
-        return {"error": "pass --description: a short line on what the skill does"}
-    project = a.project if a.project is not None else (old["project"] if old else None)
-    uid, updated = _skill_upsert(conn, name, desc.strip(), project, files)
-    conn.commit()
-    return {"skill": name, "uid": uid, "updated": updated, "files": sorted(files),
-            "skipped_binary_or_large": skipped}
-
-
-def cmd_skill_list(conn, a):
-    sql, params = "SELECT name, description, project, files, updated_at FROM skills", []
-    if a.project:
-        sql += " WHERE project = ? COLLATE NOCASE"
-        params.append(a.project)
-    return [{"name": r["name"], "description": r["description"], "project": r["project"],
-             "files": len(json.loads(r["files"])), "updated_at": r["updated_at"]}
-            for r in conn.execute(sql + " ORDER BY name", params)]
-
-
-def cmd_skill_get(conn, a):
-    r = _skill(conn, a.name)
-    files = json.loads(r["files"])
-    if a.files:
-        return "\n".join(f"===== {p} =====\n{t}" for p, t in sorted(files.items()))
-    d = {k: r[k] for k in ("name", "description", "project", "created_at", "updated_at")}
-    d["files"] = sorted(files)
-    return d
-
-
-def cmd_skill_install(conn, a):
-    """Write the skill's files to DEST/<name>/ (DEST = ~/.claude/skills or <repo>/.claude/skills)."""
-    r = _skill(conn, a.name)
-    files = json.loads(r["files"])
-    bad = [p for p in files if Path(p).is_absolute() or ".." in Path(p).parts]
-    if bad:
-        return {"error": "unsafe paths in the stored skill", "paths": bad}
-    out = Path(a.dest).expanduser() / r["uid"]
-    clash = [p for p in files if (out / p).exists()]
-    if clash and not a.force:
-        return {"error": "files already exist (pass --force to overwrite)", "existing": clash}
-    for p, t in files.items():
-        (out / p).parent.mkdir(parents=True, exist_ok=True)
-        (out / p).write_text(t, encoding="utf-8")
-    return {"installed": str(out), "files": sorted(files)}
-
-
-def cmd_skill_delete(conn, a):
-    r = _skill(conn, a.name)
-    conn.execute("DELETE FROM skills WHERE uid = ?", (r["uid"],))
-    _tomb(conn, "skill", r["uid"])
-    conn.commit()
-    return {"deleted": r["name"]}
+            "samples": count("samples"), "skills": count("skills"), "tombstones": count("tombstones"),
+            "designs_dir (git)": str(designs_dir()), "workflows_dir (git)": str(workflows_dir())}
 
 
 # ---------------------------------------------------------------- remote sync
@@ -670,89 +688,88 @@ def build_parser():
     p = argparse.ArgumentParser(prog="sysdb", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--db", help="override database path")
+    p.add_argument("--storage", help="override SYSDESIGN_STORAGE (gdrive, local, ...)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    def impl_fields(sp, required):
-        sp.add_argument("--summary", required=required, help="one-line summary")
-        sp.add_argument("--description", "-d", help="full design text; '@file.md' or '-' for stdin")
-        sp.add_argument("--language")
-        sp.add_argument("--status", choices=["draft", "active", "deprecated"],
-                        default="active" if required else None)
-        sp.add_argument("--source", help="repo path, URL or file reference")
-
-    sp = sub.add_parser("add", help="add an implementation")
-    sp.add_argument("name")
-    impl_fields(sp, True)
-    sp.add_argument("--tags", "-t", nargs="*", default=[], help="tags (space or comma separated)")
-
-    sp = sub.add_parser("update", help="update an implementation (by id or name)")
-    sp.add_argument("ref")
-    sp.add_argument("--name")
-    impl_fields(sp, False)
-    sp.add_argument("--tags", "-t", nargs="*", help="replace all tags")
-    sp.add_argument("--add-tags", nargs="*")
-    sp.add_argument("--remove-tags", nargs="*")
-
-    sp = sub.add_parser("get", help="full record + interactions")
-    sp.add_argument("ref")
-
+    kinds = ("sample", "skill", "design", "workflow")
     for name in ("search", "list"):
-        sp = sub.add_parser(name, help="full-text search" if name == "search" else "list/filter")
+        sp = sub.add_parser(name, help="one search over samples, skills, designs and workflows" if name == "search"
+                            else "everything, newest first")
         if name == "search":
             sp.add_argument("query")
+        sp.add_argument("--kind", "-k", nargs="*", choices=kinds, help="limit to these kinds")
         sp.add_argument("--tag", "-t", nargs="*", default=[], help="require ALL these tags")
-        sp.add_argument("--status")
+        sp.add_argument("--db-only", action="store_true", help="skip designs/workflows in the repo")
         sp.add_argument("--limit", type=int, default=20)
+    sub.add_parser("tags", help="tags in use, with counts")
+    sp = sub.add_parser("get", help="a sample or skill by uid or name")
+    sp.add_argument("ref")
+    sp.add_argument("--kind", choices=("sample", "skill"))
 
-    sub.add_parser("tags", help="all tags with usage counts")
+    def meta_args(sp, add):
+        sp.add_argument("--summary", "-s", help="one line; '@file' or '-' for stdin")
+        sp.add_argument("--tags", "-t", nargs="*", help="replace tags" if not add else "tags")
+        if not add:
+            sp.add_argument("--add-tags", nargs="*")
+            sp.add_argument("--remove-tags", nargs="*")
 
-    sp = sub.add_parser("link", help="record how SOURCE interacts with TARGET")
-    sp.add_argument("source")
-    sp.add_argument("kind", choices=INTERACTION_KINDS)
-    sp.add_argument("target")
-    sp.add_argument("--protocol")
-    sp.add_argument("--description", "-d", default="", help="contract; '@file.md' or '-' for stdin")
-
-    sp = sub.add_parser("unlink", help="remove interaction(s)")
-    sp.add_argument("source")
-    sp.add_argument("target")
-    sp.add_argument("--kind")
-
-    sp = sub.add_parser("delete", help="delete an implementation (and its interactions)")
+    smp = sub.add_parser("sample", help="implementations (code)").add_subparsers(dest="sub", required=True)
+    sp = smp.add_parser("add", help="store code as a new sample")
+    sp.add_argument("paths", nargs="+", help="files or directories")
+    sp.add_argument("--name", "-n", required=True)
+    sp.add_argument("--language", "-l", required=True)
+    sp.add_argument("--design", help="designs/<design>/spec.md this code follows")
+    sp.add_argument("--profile", choices=("static", "dynamic"))
+    sp.add_argument("--note", "-m", help="what is in it, how to run it")
+    meta_args(sp, True)
+    sp = smp.add_parser("update", help="change a sample's metadata or replace its files")
+    sp.add_argument("ref", help="uid, uid prefix or exact name")
+    sp.add_argument("--name", "-n")
+    sp.add_argument("--language", "-l")
+    sp.add_argument("--design")
+    sp.add_argument("--note", "-m")
+    sp.add_argument("--files", nargs="+", help="replace the stored files with these files/dirs")
+    sp.add_argument("--restamp", action="store_true", help="mark as matching the current design (clears stale)")
+    meta_args(sp, False)
+    sp = smp.add_parser("list", help="samples; stale = its design changed since it was stored")
+    sp.add_argument("--design")
+    sp.add_argument("--language", "-l")
+    sp = smp.add_parser("get", help="metadata; --files prints the code; --out writes it")
+    sp.add_argument("ref")
+    sp.add_argument("--files", action="store_true")
+    sp.add_argument("--out", "-o")
+    sp.add_argument("--force", action="store_true")
+    sp = smp.add_parser("delete", help="delete a sample")
     sp.add_argument("ref")
 
-    sp = sub.add_parser("graph", help="Mermaid diagram of interactions")
-    sp.add_argument("ref", nargs="?")
-    sp.add_argument("--depth", type=int, default=1)
-
-    sp = sub.add_parser("export", help="dump everything as JSON")
-    sp.add_argument("file", nargs="?")
-
-    sp = sub.add_parser("import", help="upsert from an export JSON")
-    sp.add_argument("file")
-
-    sub.add_parser("info", help="database path and counts")
-
-    sk = sub.add_parser("skill", help="Claude skills stored in the catalog").add_subparsers(
-        dest="skill_cmd", required=True)
-    sp = sk.add_parser("add", help="store or update a skill folder (one with a SKILL.md)")
+    sk = sub.add_parser("skill", help="Claude skills").add_subparsers(dest="sub", required=True)
+    sp = sk.add_parser("add", help="store or refresh a skill folder (one with SKILL.md)")
     sp.add_argument("folder")
-    sp.add_argument("--description", "-d", help="short description; '@file' or '-' for stdin "
-                                                 "(kept from the stored copy when updating)")
-    sp.add_argument("--name", help="default: the SKILL.md frontmatter name, else the folder name")
-    sp.add_argument("--project", help="project the skill was made for")
-    sp = sk.add_parser("list", help="stored skills with their short descriptions")
+    sp.add_argument("--name", help="default: SKILL.md front-matter name, else the folder name")
+    sp.add_argument("--project")
+    meta_args(sp, True)
+    sp.add_argument("--description", "-d", dest="summary", help=argparse.SUPPRESS)
+    sp = sk.add_parser("update", help="change a skill's summary, tags or project")
+    sp.add_argument("ref")
+    sp.add_argument("--project")
+    meta_args(sp, False)
+    sp = sk.add_parser("list", help="stored skills")
     sp.add_argument("--project")
     sp = sk.add_parser("get", help="metadata, or every file's text with --files")
-    sp.add_argument("name")
+    sp.add_argument("ref")
     sp.add_argument("--files", action="store_true")
     sp = sk.add_parser("install", help="write the skill to DEST/<name>/")
-    sp.add_argument("name")
+    sp.add_argument("ref")
     sp.add_argument("dest", help="e.g. ~/.claude/skills or <repo>/.claude/skills")
-    sp.add_argument("--force", action="store_true", help="overwrite existing files")
+    sp.add_argument("--force", action="store_true")
     sp = sk.add_parser("delete", help="delete a stored skill")
-    sp.add_argument("name")
+    sp.add_argument("ref")
 
+    sp = sub.add_parser("export", help="dump samples and skills as JSON")
+    sp.add_argument("file", nargs="?")
+    sp = sub.add_parser("import", help="upsert from an export JSON")
+    sp.add_argument("file")
+    sub.add_parser("info", help="database path and counts")
     sub.add_parser("status", help="dry run: what sync would pull and push")
     sub.add_parser("pull", help="download remote, merge into local (latest wins), no upload")
     sp = sub.add_parser("push", help="upload local DB (refuses if remote changed since last sync)")
@@ -766,12 +783,10 @@ def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):  # Windows consoles default to a legacy code page
         sys.stdout.reconfigure(encoding="utf-8")
     envfile.load()
-    p = build_parser()
-    p.add_argument("--storage", help="override SYSDESIGN_STORAGE (gdrive, local, ...)")
-    a = p.parse_args(argv)
+    a = build_parser().parse_args(argv)
     conn = connect(a.db)
     try:
-        cmd = a.cmd.replace("-", "_") + (f"_{a.skill_cmd}" if a.cmd == "skill" else "")
+        cmd = a.cmd.replace("-", "_") + (f"_{a.sub}" if a.cmd in ("sample", "skill") else "")
         result = globals()[f"cmd_{cmd}"](conn, a)
     except Exception as e:  # noqa: BLE001 - report as JSON for the agent
         from storage import StorageError

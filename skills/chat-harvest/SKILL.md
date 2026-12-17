@@ -10,7 +10,7 @@ A chat history records what was asked, tried, corrected, decided and delivered. 
 - **Workflow**: a process that people or agents follow, with roles, steps, decisions, checks and lessons. Stored in the repo at `workflows/<name>/workflow.md`, with a generated `diagram.md` and an index at `workflows/README.md`. Location: `SYSDESIGN_WORKFLOWS_DIR`, default `<repo>/workflows`.
 - **System design**: a system that was built or described in the chat. Use the **system-spec** skill and its format; the result lands in `designs/<name>/`.
 
-Both are registered in the shared system-design catalog, so `sysdb.py search` finds them.
+Both live in git only; `sysdb.py search` reads them straight from the repo.
 
 ```bash
 H="python3 <skill_dir>/scripts/harvest.py"

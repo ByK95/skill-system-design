@@ -97,7 +97,7 @@ Ideas for systems come up in conversation and get lost, or get written down tied
 - Uses: versioned-store, diagram-renderer, searchable-catalog
 - In: valid-draft
 - Out: design, diagrams
-- Do: Put the design where the requester can read it. Generate the diagrams next to it and update the catalog entry so searches find it. Don't record a version yet.
+- Do: Put the design where the requester can read it. Generate the diagrams next to it and make sure a search finds it. Don't record a version yet.
 - Done when: The requester can open both the design and its diagrams without extra setup.
 - On failure: ask
 - Next: S6
@@ -169,11 +169,11 @@ Ideas for systems come up in conversation and get lost, or get written down tied
 | Capability | Binding |
 |---|---|
 | ask-requester | chat question to the user |
-| searchable-catalog | system-design skill: `sysdb.py search` (SQLite full-text) |
+| searchable-catalog | system-design skill: `sysdb.py search` (samples, skills, and designs in the repo) |
 | design-validator | system-spec skill: `spec.py validate` |
 | diagram-renderer | `spec.py save` writes Mermaid `diagrams.md`, rendered by GitHub |
 | versioned-store | `designs/<name>/` in a git repo; version = commit + push |
-| sample-store | `spec.py sample add` into the shared database |
+| sample-store | `sysdb.py sample add --design <name>` into the shared database |
 
 ### team-wiki
 

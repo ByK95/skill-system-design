@@ -8,9 +8,9 @@ YAML-ish front matter (flat `key: value`, lists as `[a, b]`) and/or an H1 title 
 
 | Key | Required | Meaning |
 |---|---|---|
-| name | yes (or H1) | Catalog name. It is the identity across devices, so keep it stable |
+| name | yes (or H1) | Design name; the folder is `designs/<slug>/`. Keep it stable: samples refer to it |
 | summary | yes (or `>` line) | One line. Shown in search results |
-| tags | no | Catalog tags. Reuse existing tags (`sysdb.py tags`) |
+| tags | no | Search tags. Reuse existing tags (`sysdb.py tags`) |
 | actors | no | External callers used in flows (User, Scheduler, Admin…) |
 | language | no | Language of the reference implementation, if any |
 
@@ -26,7 +26,7 @@ YAML-ish front matter (flat `key: value`, lists as `[a, b]`) and/or an H1 title 
 | Components | `### Name` + table `Operation \| Input \| Output \| Errors \| Description` | interfaces → class diagram |
 | Flows | `### Flow name` + numbered steps | sequence diagrams |
 | Rules | `- **R1**: text` bullets | invariants; ids are referenced from code and tests |
-| Interactions | table `Kind \| Target \| Protocol \| Description` | catalog links (kind = sysdb kinds) |
+| Interactions | table `Kind \| Target \| Protocol \| Description` | how this system talks to others (kinds: calls, publishes_to, subscribes_to, reads_from, writes_to, depends_on, extends, wraps, replaces, other) |
 | Concurrency, Errors, Notes | prose / bullets | text |
 
 Aliases accepted: Overview→Purpose, Data model/Entities→Data, Commands→Mutations, Interfaces→Components, Invariants→Rules, Dependencies→Interactions.

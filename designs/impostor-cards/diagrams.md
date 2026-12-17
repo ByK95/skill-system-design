@@ -1,44 +1,44 @@
-# impostor-cards — diagrams
+# impostor-cards â€” diagrams
 
 > Octahedral impostors - replace distant meshes with a few-triangle camera-facing card that plays back baked photos of the mesh, with cross-faded views, per-pixel depth, baked darkness, sun self-shadow and a ground-shadow card
 
-Generated from [spec.md](spec.md) by `spec.py save` — do not edit by hand.
+Generated from [spec.md](spec.md) by `spec.py save` â€” do not edit by hand.
 
 ## Data model
 
 ```mermaid
 erDiagram
     BakeSettings {
-        int frames "Views per atlas side: N Ã— N views (12 …"
-        bool hemi "Upper half-sphere only (seen from the s…"
-        int atlasPx "Atlas side in pixels each view gets atl…"
+        int frames "Views per atlas side: N Ã— N views (12 â†’â€¦"
+        bool hemi "Upper half-sphere only (seen from the sâ€¦"
+        int atlasPx "Atlas side in pixels each view gets atlâ€¦"
         enum_smooth_nearest filter "nearest for pixel / voxel art"
-        bool compress "Block compression false keeps 4 bytes p…"
-        int dilatePx "Colour bled into empty pixels so filter…"
-        int strips "Horizontal strips the card is trimmed i…"
-        int trimPadPx "Pixels kept around the outline on each …"
-        float boundsPad "Capture size = bounding-sphere diameter…"
-        bool blendFrames "Cross-fade the 3 nearest views false sn…"
-        bool attachAsLod "Also append the card as the mesh's last…"
-        float lodScreenSize "Screen size at which the card takes ove…"
+        bool compress "Block compression false keeps 4 bytes pâ€¦"
+        int dilatePx "Colour bled into empty pixels so filterâ€¦"
+        int strips "Horizontal strips the card is trimmed iâ€¦"
+        int trimPadPx "Pixels kept around the outline on each â€¦"
+        float boundsPad "Capture size = bounding-sphere diameterâ€¦"
+        bool blendFrames "Cross-fade the 3 nearest views false snâ€¦"
+        bool attachAsLod "Also append the card as the mesh's lastâ€¦"
+        float lodScreenSize "Screen size at which the card takes oveâ€¦"
     }
     ViewAtlas {
-        enum_colour_normalDepth_darkness kind "colour: colour (sRGB) + coverage in alp…"
+        enum_colour_normalDepth_darkness kind "colour: colour (sRGB) + coverage in alpâ€¦"
         int sizePx "Same as BakeSettings.atlasPx"
         int frames "N"
         bool hemi "Octahedral layout used"
     }
     CardMesh {
-        list_list_float strips "Pixel rectangles (x0, x1, y0, y1) that …"
-        float width "Capture width (bounding-sphere diameter…"
+        list_list_float strips "Pixel rectangles (x0, x1, y0, y1) that â€¦"
+        float width "Capture width (bounding-sphere diameterâ€¦"
         list_float center "Bounds centre in object space"
         int objectSection "Section drawn with the impostor material"
-        int shadowSection "Same strips, drawn with the ground-shad…"
-        float boundsReach "Bounds widened sideways by this Ã— obje…"
+        int shadowSection "Same strips, drawn with the ground-shadâ€¦"
+        float boundsReach "Bounds widened sideways by this Ã— objecâ€¦"
     }
     BakeReport {
         int sourceTriangles "Triangles of the real mesh"
-        int cardTriangles "Triangles of the card (2 per strip, dou…"
+        int cardTriangles "Triangles of the card (2 per strip, douâ€¦"
         float squareCardEmptyPct "Empty pixels on a plain square card"
         float trimmedCardEmptyPct "Empty pixels after trimming"
         float meanViewCoveragePct "Average share of a view the mesh covers"
@@ -47,20 +47,20 @@ erDiagram
     SurfaceParams {
         float occlusion "How much baked darkness to apply"
         float selfShadow "How dark parts the sun can't reach get"
-        float selfShadowBias "cm a pixel must sit behind the sun-faci…"
+        float selfShadowBias "cm a pixel must sit behind the sun-faciâ€¦"
         float selfShadowSoftness "cm over which the self-shadow fades in"
         float noiseCell "cm cell size of the shade variation"
         float noiseAmount "Strength of the shade variation"
-        bool reproject "Per-pixel depth correction of each view…"
-        float depthBias "cm the object's depth is pulled towards…"
-        list_float sunFallback "Direction towards the sun when the scen…"
-        enum_off_frames_strips_reprojection debugView "frames: opaque card coloured by view st…"
+        bool reproject "Per-pixel depth correction of each viewâ€¦"
+        float depthBias "cm the object's depth is pulled towardsâ€¦"
+        list_float sunFallback "Direction towards the sun when the scenâ€¦"
+        enum_off_frames_strips_reprojection debugView "frames: opaque card coloured by view stâ€¦"
     }
     ShadowParams {
-        float groundZ "Height of the ground shadow above the p…"
-        list_float tint "Colour the ground is multiplied by meas…"
+        float groundZ "Height of the ground shadow above the pâ€¦"
+        list_float tint "Colour the ground is multiplied by measâ€¦"
         float strength "0 = no ground shadow"
-        float fadeNear_fadeFar "cm the shadow lightens with distance be…"
+        float fadeNear_fadeFar "cm the shadow lightens with distance beâ€¦"
         float farStrength "Shadow strength beyond fadeFar"
     }
     BakeReport ||--|| BakeSettings : settings
@@ -87,7 +87,7 @@ classDiagram
         <<interface>>
         +unionMask(views: list~json~) json
         +fitStrips(mask: json, strips: int, padPx: int) list~list~float~~
-        +buildCard(strips: list~list~float~~, width: float…) CardMesh
+        +buildCard(strips: list~list~float~~, width: floatâ€¦) CardMesh
     }
     class ImpostorShader {
         <<interface>>
@@ -115,7 +115,7 @@ classDiagram
         +setShadowTint(mesh: string, tint: list~float~)
         +setSurfaceParams(mesh: string, params: SurfaceParams)
         +getImpostor(mesh: string) json
-        +estimateCost(mesh: string, atlasPx: int, compress: b…) json
+        +estimateCost(mesh: string, atlasPx: int, compress: bâ€¦) json
     }
     ViewBaker ..> CardBuilder : uses
     ViewBaker ..> ImpostorLibrary : uses
@@ -130,13 +130,13 @@ sequenceDiagram
     participant ViewBaker as ViewBaker
     participant CardBuilder as CardBuilder
     participant ImpostorLibrary as ImpostorLibrary
-    Artist->>ViewBaker: captureViews(mesh, settings) — one capture per view direction from OctaMapping.decode
-    ViewBaker->>ViewBaker: packAtlas(views) — colour and normal+depth atlases
-    ViewBaker->>ViewBaker: bakeDarkness(views) — darkness atlas
-    ViewBaker->>CardBuilder: fitStrips(mask, strips, padPx) — from the union of all view outlines
-    CardBuilder->>CardBuilder: buildCard(strips, width, center) — object and shadow sections
-    ViewBaker->>ImpostorLibrary: bakeImpostor(mesh, settings) — store assets, materials and report
-    Artist->>ImpostorLibrary: attachAsLod(mesh, screenSize) — optional
+    Artist->>ViewBaker: captureViews(mesh, settings) â€” one capture per view direction from OctaMapping.decode
+    ViewBaker->>ViewBaker: packAtlas(views) â€” colour and normal+depth atlases
+    ViewBaker->>ViewBaker: bakeDarkness(views) â€” darkness atlas
+    ViewBaker->>CardBuilder: fitStrips(mask, strips, padPx) â€” from the union of all view outlines
+    CardBuilder->>CardBuilder: buildCard(strips, width, center) â€” object and shadow sections
+    ViewBaker->>ImpostorLibrary: bakeImpostor(mesh, settings) â€” store assets, materials and report
+    Artist->>ImpostorLibrary: attachAsLod(mesh, screenSize) â€” optional
 ```
 
 ## Flow: Draw one impostor
@@ -147,12 +147,12 @@ sequenceDiagram
     participant Renderer as Renderer
     participant ImpostorShader as ImpostorShader
     participant GroundShadowCard as GroundShadowCard
-    Renderer->>ImpostorShader: vertexStage(cameraPos) — face the camera, choose 3 views and weights
-    ImpostorShader->>ImpostorShader: pixelLookup(ray) — per-view plane hit, optional depth walk
-    ImpostorShader->>ImpostorShader: blend(samples) — weighted by coverage depth offset
-    ImpostorShader->>ImpostorShader: shade(normal, sun) — lighting, baked darkness, self-shadow, noise
-    Renderer->>GroundShadowCard: place(sun, groundZ) — sun-facing, flattened on the ground
-    GroundShadowCard->>GroundShadowCard: darken(coverage, tint) — multiply the ground once per card
+    Renderer->>ImpostorShader: vertexStage(cameraPos) â€” face the camera, choose 3 views and weights
+    ImpostorShader->>ImpostorShader: pixelLookup(ray) â€” per-view plane hit, optional depth walk
+    ImpostorShader->>ImpostorShader: blend(samples) â€” weighted by coverage depth offset
+    ImpostorShader->>ImpostorShader: shade(normal, sun) â€” lighting, baked darkness, self-shadow, noise
+    Renderer->>GroundShadowCard: place(sun, groundZ) â€” sun-facing, flattened on the ground
+    GroundShadowCard->>GroundShadowCard: darken(coverage, tint) â€” multiply the ground once per card
 ```
 
 ## Flow: Put impostors in a scene
@@ -163,7 +163,7 @@ sequenceDiagram
     participant Artist as Artist
     participant Placement as Placement
     participant ImpostorLibrary as ImpostorLibrary
-    Artist->>Placement: farBand(points, distance) — real meshes inside the band, cards beyond
-    Artist->>ImpostorLibrary: setShadowTint(mesh, tint) — measured from the level's real shadows
-    Artist->>ImpostorLibrary: estimateCost(mesh, atlasPx, compress) — confirm the break-even before switching
+    Artist->>Placement: farBand(points, distance) â€” real meshes inside the band, cards beyond
+    Artist->>ImpostorLibrary: setShadowTint(mesh, tint) â€” measured from the level's real shadows
+    Artist->>ImpostorLibrary: estimateCost(mesh, atlasPx, compress) â€” confirm the break-even before switching
 ```

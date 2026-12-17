@@ -6,7 +6,7 @@ Start from `harvest.py template <name>`. Sections are H2, in any order, matched 
 
 | Section | Required | Content |
 |---|---|---|
-| front matter | yes | `name`, `summary`; optional `tags: [..]`, `sources: [..]` (history ids), `related: [..]` (catalog designs it uses; `save` links them) |
+| front matter | yes | `name`, `summary`; optional `tags: [..]`, `sources: [..]` (history ids), `related: [..]` (designs or workflows it builds on; `save` checks they exist) |
 | Purpose [Goal, Overview] | yes | Why it exists and what it reliably produces |
 | When to use [Trigger] | | When to use it and when not to |
 | Inputs | yes | Table: Name, Type, Required, Description |

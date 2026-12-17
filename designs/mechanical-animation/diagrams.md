@@ -1,43 +1,43 @@
-# mechanical-animation — diagrams
+# mechanical-animation â€” diagrams
 
 > Math-driven procedural animation for mechanical creatures (legged walkers, snakes, scorpion tails) computed every frame from body motion instead of keyframed clips
 
-Generated from [spec.md](spec.md) by `spec.py save` — do not edit by hand.
+Generated from [spec.md](spec.md) by `spec.py save` â€” do not edit by hand.
 
 ## Data model
 
 ```mermaid
 erDiagram
     Ground {
-        float heightAt "Height of the ground at a world (x, y).…"
+        float heightAt "Height of the ground at a world (x, y).â€¦"
     }
     LegConfig {
         string name "Leg name, e.g. `L1`, `R3`"
-        list_float hip "Hip servo position relative to the body…"
-        list_float home "Rest foot position (x, y) relative to t…"
-        int group "Gait group. Legs of one group step toge…"
+        list_float hip "Hip servo position relative to the bodyâ€¦"
+        list_float home "Rest foot position (x, y) relative to tâ€¦"
+        int group "Gait group. Legs of one group step togeâ€¦"
         float coxa "Hip-yaw segment length (0 for a biped)"
         float upper "Femur length"
         float lower "Tibia length"
-        list_float pole "Body-local direction the knee bends tow…"
+        list_float pole "Body-local direction the knee bends towâ€¦"
     }
     GaitParams {
-        float rideHeight "Body origin above the fitted foot plane…"
-        float stepThreshold "How far a planted foot may drift from i…"
-        float strideSpeedGain "Extra threshold per m/s gives longer st…"
+        float rideHeight "Body origin above the fitted foot planeâ€¦"
+        float stepThreshold "How far a planted foot may drift from iâ€¦"
+        float strideSpeedGain "Extra threshold per m/s gives longer stâ€¦"
         float maxThreshold "Cap on the speed-scaled threshold"
-        float settleThreshold "Small threshold used when idle, so feet…"
-        float joinFraction "Group mates past this Ã— threshold lift…"
+        float settleThreshold "Small threshold used when idle, so feetâ€¦"
+        float joinFraction "Group mates past this Ã— threshold lift â€¦"
         float swingTime "Step duration at rest (s)"
         float minSwingTime "Fastest step (s)"
         float swingSpeedGain "Step gets this much shorter per m/s"
-        float liftHeight "Peak foot lift (m), plus liftSpeedGain …"
-        float leadTime "Seconds of body motion added past touch…"
-        float leadFraction "Lead capped at this Ã— threshold, so th…"
-        float bobHeight "Body rise while a leg passes under it (…"
-        float tiltFollow "0..1, how much the body matches the foo…"
+        float liftHeight "Peak foot lift (m), plus liftSpeedGain â€¦"
+        float leadTime "Seconds of body motion added past touchâ€¦"
+        float leadFraction "Lead capped at this Ã— threshold, so theâ€¦"
+        float bobHeight "Body rise while a leg passes under it (â€¦"
+        float tiltFollow "0..1, how much the body matches the fooâ€¦"
         float maxTilt "rad"
-        float leanGain "rad of lean per m/sÂ² of acceleration (…"
+        float leanGain "rad of lean per m/sÂ² of acceleration (nâ€¦"
         float maxLean "rad"
         float heightRate "1/s exponential smoothing of body height"
         float tiltRate "1/s smoothing of pitch and roll"
@@ -46,44 +46,44 @@ erDiagram
     }
     Leg {
         LegConfig config "Its static description"
-        list_float foot "Foot position. Never written while plan…"
+        list_float foot "Foot position. Never written while planâ€¦"
         enum_planted_swing phase
         float swingT "0..1 progress through the current step"
         list_float swingStart "Where the step began"
-        list_float target "Landing target, re-aimed every substep …"
+        list_float target "Landing target, re-aimed every substep â€¦"
         list_float knee "Solved knee position (output)"
-        float reachError "How far the target was beyond full exte…"
+        float reachError "How far the target was beyond full exteâ€¦"
     }
     BodyPose {
-        float x_y "Ground-plane position, integrated from …"
-        float z "Height: fitted plane + rideHeight + bob…"
+        float x_y "Ground-plane position, integrated from â€¦"
+        float z "Height: fitted plane + rideHeight + bobâ€¦"
         float yaw "Integrated from the Host's turn rate"
-        float pitch_roll "From the foot-plane slope plus lean, sm…"
+        float pitch_roll "From the foot-plane slope plus lean, smâ€¦"
     }
     SnakeParams {
         int segments "Links joints = segments + 1"
         float linkLength "Rigid distance between joints (m)"
-        float headRadius_tailRadius "Thickness taper also the height above t…"
-        float wavelength "Metres per body wave at rest, plus wave…"
-        float amplitude "Heading swing (rad) at crawl speed, plu…"
-        float maxJointAngle "rad between neighbouring links caps wav…"
-        float minTurnSpeed "Crawl speed used to turn from standstil…"
-        float headLift "Extra head height (m), fading over lift…"
-        float headStabilise "0 = head follows its own link, 1 = look…"
+        float headRadius_tailRadius "Thickness taper also the height above tâ€¦"
+        float wavelength "Metres per body wave at rest, plus waveâ€¦"
+        float amplitude "Heading swing (rad) at crawl speed, pluâ€¦"
+        float maxJointAngle "rad between neighbouring links caps wavâ€¦"
+        float minTurnSpeed "Crawl speed used to turn from standstilâ€¦"
+        float headLift "Extra head height (m), fading over liftâ€¦"
+        float headStabilise "0 = head follows its own link, 1 = lookâ€¦"
         float trailSpacing "Metres between recorded trail points"
     }
     ChainJoint {
         list_float pos "World position"
         list_float forward "Direction of the link leaving this joint"
-        list_float up "Ground normal (snake) or body up (tail)…"
+        list_float up "Ground normal (snake) or body up (tail)â€¦"
         float radius "Thickness at this joint"
-        float angle "Relative angle to the previous link (sn…"
+        float angle "Relative angle to the previous link (snâ€¦"
     }
     TailParams {
         int links "Tail segments"
         float linkLength "m"
         float curl "Total bend from base to tip"
-        float curlBias "0 = even arc > 1 = bend concentrated to…"
+        float curlBias "0 = even arc > 1 = bend concentrated toâ€¦"
         float basePitch "How steeply the tail leaves the body"
         list_float baseOffset "Body-local mount point"
         float baseRadius_tipRadius "Taper"
@@ -97,13 +97,13 @@ erDiagram
 classDiagram
     class VectorCore {
         <<interface>>
-        +damp(current: float, target: float, rate: fl…) float
+        +damp(current: float, target: float, rate: flâ€¦) float
         +bodyMatrix(yaw: float, pitch: float, roll: float) list~float~
-        +fitGroundPlane(points: list~list~float~~, weights: lis…) list~float~
+        +fitGroundPlane(points: list~list~float~~, weights: lisâ€¦) list~float~
     }
     class Walker {
         <<interface>>
-        +update(dt: float, velocity: list~float~, turnR…) BodyPose
+        +update(dt: float, velocity: list~float~, turnRâ€¦) BodyPose
         +landingTarget(leg: int, tRemaining: float) list~float~
     }
     class GaitScheduler {
@@ -114,8 +114,8 @@ classDiagram
     }
     class LegIK {
         <<interface>>
-        +solveLeg(leg: LegConfig, body: BodyPose, foot: l…) list~float~
-        +solveTwoBone(root: list~float~, target: list~float~,…) list~float~
+        +solveLeg(leg: LegConfig, body: BodyPose, foot: lâ€¦) list~float~
+        +solveTwoBone(root: list~float~, target: list~float~,â€¦) list~float~
     }
     class BodyResponder {
         <<interface>>
@@ -123,13 +123,13 @@ classDiagram
     }
     class Serpent {
         <<interface>>
-        +update(dt: float, speed: float, turnRate: floa…) list~ChainJoint~
+        +update(dt: float, speed: float, turnRate: floaâ€¦) list~ChainJoint~
         +heading(s: float) float
         +jointOnTrail(front: list~float~, linkLength: float) list~float~
     }
     class TailChain {
         <<interface>>
-        +solve(bodyPosition: list~float~, bodyRotation…) list~ChainJoint~
+        +solve(bodyPosition: list~float~, bodyRotationâ€¦) list~ChainJoint~
     }
     class HostBinding {
         <<interface>>
@@ -148,7 +148,7 @@ classDiagram
         -snakeWavelength : float
         -joints : list~ChainJoint~
         +reset(position: list~float~, yaw: float)
-        +integrateBody(dt: float, velocity: list~float~, turnR…)
+        +integrateBody(dt: float, velocity: list~float~, turnRâ€¦)
         +advanceSwings(dt: float)
         +liftGroup(group: int)
         +updateBody(dt: float)
@@ -180,16 +180,16 @@ sequenceDiagram
     participant GaitScheduler as GaitScheduler
     participant BodyResponder as BodyResponder
     participant LegIK as LegIK
-    Host->>Walker: update(dt, velocity, turnRate, ground) — once per rendered frame
-    Walker->>CreatureState: integrateBody(dt, velocity, turnRate) — per substep of at most maxSubstep
-    Walker->>CreatureState: advanceSwings(dt) — swinging feet re-aim and move finished ones plant
-    Walker->>GaitScheduler: pickGroup() — which group, if any, may lift now
-    Walker->>CreatureState: liftGroup(group) — its legs past joinFraction Ã— threshold start a step
-    Walker->>BodyResponder: bodyTarget(legs) — plane fit, bob, lean
-    Walker->>CreatureState: updateBody(dt) — smoothed height and tilt
-    Walker->>LegIK: solveLeg(leg, body, foot) — after all substeps, once per leg
-    Walker->>CreatureState: solveLegs() — store knees and reach errors
-    Host->>CreatureState: getLegs() — drive the leg bones or IK targets
+    Host->>Walker: update(dt, velocity, turnRate, ground) â€” once per rendered frame
+    Walker->>CreatureState: integrateBody(dt, velocity, turnRate) â€” per substep of at most maxSubstep
+    Walker->>CreatureState: advanceSwings(dt) â€” swinging feet re-aim and move finished ones plant
+    Walker->>GaitScheduler: pickGroup() â€” which group, if any, may lift now
+    Walker->>CreatureState: liftGroup(group) â€” its legs past joinFraction Ã— threshold start a step
+    Walker->>BodyResponder: bodyTarget(legs) â€” plane fit, bob, lean
+    Walker->>CreatureState: updateBody(dt) â€” smoothed height and tilt
+    Walker->>LegIK: solveLeg(leg, body, foot) â€” after all substeps, once per leg
+    Walker->>CreatureState: solveLegs() â€” store knees and reach errors
+    Host->>CreatureState: getLegs() â€” drive the leg bones or IK targets
 ```
 
 ## Flow: Snake frame
@@ -200,11 +200,11 @@ sequenceDiagram
     participant Host as Host
     participant Serpent as Serpent
     participant CreatureState as CreatureState
-    Host->>Serpent: update(dt, speed, turnRate, ground) — once per frame
-    Serpent->>CreatureState: advanceSnake(dt, speed, turnRate) — phase by distance, head steering, trail recording
-    Serpent->>Serpent: jointOnTrail(front, linkLength) — per joint, head to tail
-    Serpent->>CreatureState: placeChain() — positions, ground lift and tilt, relative angles
-    Host->>CreatureState: getJoints() — drive the segment bones
+    Host->>Serpent: update(dt, speed, turnRate, ground) â€” once per frame
+    Serpent->>CreatureState: advanceSnake(dt, speed, turnRate) â€” phase by distance, head steering, trail recording
+    Serpent->>Serpent: jointOnTrail(front, linkLength) â€” per joint, head to tail
+    Serpent->>CreatureState: placeChain() â€” positions, ground lift and tilt, relative angles
+    Host->>CreatureState: getJoints() â€” drive the segment bones
 ```
 
 ## Flow: Scorpion frame
@@ -216,11 +216,11 @@ sequenceDiagram
     participant Walker as Walker
     participant CreatureState as CreatureState
     participant TailChain as TailChain
-    Host->>Walker: update(dt, velocity, turnRate, ground) — the eight legs, as in the walker frame
-    Host->>CreatureState: getPose() — body position and rotation after the update
-    Host->>TailChain: solve(bodyPosition, bodyRotation) — curl placed on the body
-    TailChain->>CreatureState: solveTail(bodyPose, tail) — store the tail joints
-    Host->>CreatureState: getJoints() — drive the tail bones the last joint is the stinger mount
+    Host->>Walker: update(dt, velocity, turnRate, ground) â€” the eight legs, as in the walker frame
+    Host->>CreatureState: getPose() â€” body position and rotation after the update
+    Host->>TailChain: solve(bodyPosition, bodyRotation) â€” curl placed on the body
+    TailChain->>CreatureState: solveTail(bodyPose, tail) â€” store the tail joints
+    Host->>CreatureState: getJoints() â€” drive the tail bones the last joint is the stinger mount
 ```
 
 ## Flow: Designing a new mechanical creature
@@ -231,8 +231,8 @@ sequenceDiagram
     participant Designer as Designer
     participant Walker as Walker
     participant HostBinding as HostBinding
-    Designer->>Walker: update(dt, velocity, turnRate, ground) — pick the closest model (walker for legs, Serpent for a limb…
-    Designer->>HostBinding: bake(frames, fps) — drive it along a test path (start, curve, stop, turn on the…
-    HostBinding->>Designer: stills and playback check sliding, knee direction, crossing…
-    Designer->>HostBinding: tick(dt) — once it looks right, port the core to the engine and call i…
+    Designer->>Walker: update(dt, velocity, turnRate, ground) â€” pick the closest model (walker for legs, Serpent for a limbâ€¦
+    Designer->>HostBinding: bake(frames, fps) â€” drive it along a test path (start, curve, stop, turn on theâ€¦
+    HostBinding->>Designer: stills and playback check sliding, knee direction, crossingâ€¦
+    Designer->>HostBinding: tick(dt) â€” once it looks right, port the core to the engine and call iâ€¦
 ```
